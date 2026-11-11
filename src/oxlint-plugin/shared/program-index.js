@@ -504,22 +504,20 @@ function recordImportSignals(sourceFile, snapshot) {
   }
 }
 
-function recordEffectSignal(snapshot, tsNode) {
-  if (
-    !snapshot.isEffectModule &&
-    isEffectPropertyAccess(tsNode, getTypeScript())
-  ) {
+function recordEffectSignal(snapshot, tsNode, ts) {
+  if (!snapshot.isEffectModule && isEffectPropertyAccess(tsNode, ts)) {
     snapshot.isEffectModule = true;
   }
 }
 
-function walkSourceFileNode(tsNode, inTestFile, checker, snapshot) {
+function walkSourceFileNode(tsNode, walkContext) {
   if (!tsNode || typeof tsNode !== "object") return;
-  recordEffectSignal(snapshot, tsNode);
+  const { inTestFile, checker, snapshot, ts } = walkContext;
+  recordEffectSignal(snapshot, tsNode, ts);
   if (typeof tsNode.name?.text === "string" && tsNode.parent?.statements) {
     snapshot.declaredNames.add(tsNode.name.text);
   }
-  recordImplementedSeams(tsNode, checker, snapshot);
+  recordImplementedSeams(tsNode, checker, snapshot, ts);
   const argCount = recordCallNode(tsNode, inTestFile, snapshot);
   if (argCount !== null) {
     bumpCallStats(
@@ -530,9 +528,7 @@ function walkSourceFileNode(tsNode, inTestFile, checker, snapshot) {
     );
   }
   if (typeof tsNode.forEachChild === "function") {
-    tsNode.forEachChild((child) =>
-      walkSourceFileNode(child, inTestFile, checker, snapshot)
-    );
+    tsNode.forEachChild((child) => walkSourceFileNode(child, walkContext));
   }
 }
 
@@ -560,7 +556,12 @@ function buildSourceFileSnapshot(sourceFile, origin, checker) {
   }
   if (!sourceFile.isDeclarationFile && origin !== "generated") {
     recordImportSignals(sourceFile, snapshot);
-    walkSourceFileNode(sourceFile, inTest, checker, snapshot);
+    walkSourceFileNode(sourceFile, {
+      inTestFile: inTest,
+      checker,
+      snapshot,
+      ts: getTypeScript(fileName),
+    });
   }
   return snapshot;
 }

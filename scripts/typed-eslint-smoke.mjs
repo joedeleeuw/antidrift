@@ -827,14 +827,28 @@ function verifyUnloadedPackageSnapshot(workDir) {
     'export const codeSnippet = \'export type StringUnion = "gamma" | "delta";\';',
     'export const templateSnippet = `export type TemplateUnion = "foo" | "bar";`;',
     'export type LegitimateUnion = "first" | "second";',
+    'export const SatisfiesConst = ["alpha", "beta"] as const satisfies readonly string[];',
+    'export const OptionalEnum = z.enum(["on", "off"]).optional();',
+    'export const DescribedEnum = z.enum(["read", "write"]).describe("mode");',
   ].join("\n");
   writeFileSync(packageFile, packageContent, "utf8");
 
   const snapshot = buildUnloadedPackageSnapshot(packageFile, packageContent, 2);
   assertCommentAndStringUnionsExcluded(snapshot);
+  for (const expectedUnion of [
+    "LegitimateUnion",
+    "SatisfiesConst",
+    "OptionalEnum",
+    "DescribedEnum",
+  ]) {
+    assert.ok(
+      snapshot.unionOwners.some((owner) => owner.name === expectedUnion),
+      `${expectedUnion} must be indexed in unionOwners`
+    );
+  }
   assert.ok(
-    snapshot.unionOwners.some((owner) => owner.name === "LegitimateUnion"),
-    "Legitimate exported union must be indexed in unionOwners"
+    !snapshot.implementedSeams.has("readonly"),
+    "readonly array operator must not be indexed as a seam"
   );
   assert.ok(
     snapshot.declaredNames.has("codeSnippet") &&
@@ -858,6 +872,10 @@ function verifyUnloadedPackageSeams(packageDir) {
     "}",
     "export default { send() {} } satisfies DefaultSender;",
     "export const asyncGateway = { call() {} } satisfies Promise<AsyncGateway>;",
+    "export const parenPort = ({ ping() {} }) satisfies ParenPort;",
+    "export const builtPort = makePort({ ping() {} }) satisfies BuiltPort;",
+    "export const classInstance = new Impl() satisfies ConstructedPort;",
+    "export const batchPorts = [{ ping() {} }] satisfies ArrayPort[];",
     "export const castBridge = { open() {} } as CastBridge;",
     "export class Holder {",
     "  readonly store: PropStore = { get() {} };",
@@ -876,6 +894,10 @@ function verifyUnloadedPackageSeams(packageDir) {
     "NestedPort",
     "DefaultSender",
     "AsyncGateway",
+    "ParenPort",
+    "BuiltPort",
+    "ConstructedPort",
+    "ArrayPort",
     "CastBridge",
     "PropStore",
     "FactoryRunner",

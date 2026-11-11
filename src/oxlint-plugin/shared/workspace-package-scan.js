@@ -77,26 +77,46 @@ function extractStringLiteralsFromUnion(ts, typeNode) {
     : null;
 }
 
-function extractArrayLiteralsFromInit(ts, init) {
+function unwrapValueExpression(ts, expr) {
+  let cur = expr;
+  while (
+    cur &&
+    (ts.isParenthesizedExpression(cur) || ts.isSatisfiesExpression(cur))
+  ) {
+    cur = cur.expression;
+  }
+  return cur;
+}
+
+function extractArrayLiteralsFromInit(ts, rawInit) {
+  const init = unwrapValueExpression(ts, rawInit);
+  if (!init) return null;
   if (ts.isAsExpression(init)) {
     const isConst =
       ts.isTypeReferenceNode(init.type) &&
       ts.isIdentifier(init.type.typeName) &&
       init.type.typeName.text === "const";
-    return isConst ? extractStringLiteralsFromArray(ts, init.expression) : null;
+    return isConst
+      ? extractStringLiteralsFromArray(
+          ts,
+          unwrapValueExpression(ts, init.expression)
+        )
+      : null;
   }
-  if (ts.isCallExpression(init)) {
-    let callee = init.expression;
-    while (callee && ts.isParenthesizedExpression(callee)) {
-      callee = callee.expression;
-    }
+  let call = init;
+  while (call && ts.isCallExpression(call)) {
+    const callee = unwrapValueExpression(ts, call.expression);
+    if (!callee || !ts.isPropertyAccessExpression(callee)) break;
     if (
-      ts.isPropertyAccessExpression(callee) &&
       (callee.name.text === "enum" || callee.name.text === "picklist") &&
-      init.arguments.length > 0
+      call.arguments.length > 0
     ) {
-      return extractStringLiteralsFromArray(ts, init.arguments[0]);
+      return extractStringLiteralsFromArray(
+        ts,
+        unwrapValueExpression(ts, call.arguments[0])
+      );
     }
+    call = unwrapValueExpression(ts, callee.expression);
   }
   return null;
 }
@@ -198,6 +218,15 @@ function indexStatement(statement, context) {
     return;
   }
 
+  if (ts.isModuleDeclaration(statement) && statement.body) {
+    if (ts.isModuleBlock(statement.body)) {
+      for (const inner of statement.body.statements) {
+        indexStatement(inner, context);
+      }
+    }
+    return;
+  }
+
   if (
     ts.isFunctionDeclaration(statement) ||
     ts.isInterfaceDeclaration(statement) ||
@@ -209,9 +238,11 @@ function indexStatement(statement, context) {
   }
 }
 
-function recordFileImplementedSeams(tsNode, snapshot) {
-  recordImplementedSeams(tsNode, null, snapshot);
-  tsNode.forEachChild((child) => recordFileImplementedSeams(child, snapshot));
+function recordFileImplementedSeams(tsNode, snapshot, ts) {
+  recordImplementedSeams(tsNode, null, snapshot, ts);
+  tsNode.forEachChild((child) =>
+    recordFileImplementedSeams(child, snapshot, ts)
+  );
 }
 
 export function buildUnloadedPackageSnapshot(fileName, text, packagePriority) {
@@ -238,7 +269,7 @@ export function buildUnloadedPackageSnapshot(fileName, text, packagePriority) {
     indexStatement(statement, context);
   }
   if (!isTestFile(fileName)) {
-    recordFileImplementedSeams(sourceFile, snapshot);
+    recordFileImplementedSeams(sourceFile, snapshot, ts);
   }
 
   return snapshot;

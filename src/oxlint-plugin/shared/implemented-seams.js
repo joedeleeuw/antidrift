@@ -36,28 +36,49 @@ function heritageTargetName(heritageType) {
     : (expr?.name?.text ?? null);
 }
 
-function unwrappedTypeNameNode(typeNode) {
-  if (!typeNode) return null;
-  if (
-    typeNode.typeName?.text === "Promise" &&
-    Array.isArray(typeNode.typeArguments) &&
-    typeNode.typeArguments.length === 1
-  ) {
-    return typeNode.typeArguments[0]?.typeName ?? null;
+const WRAPPER_TYPE_NAMES = new Set(["Promise", "Array", "ReadonlyArray"]);
+
+function unwrapParens(ts, node) {
+  let cur = node;
+  while (cur && ts?.isParenthesizedExpression?.(cur)) {
+    cur = cur.expression;
   }
-  return typeNode.typeName ?? null;
+  return cur;
 }
 
-function isSeamImplementationNode(tsNode) {
-  if (Array.isArray(tsNode.initializer?.properties)) return true;
-  return (
-    !tsNode.parameters &&
-    !tsNode.name &&
-    Array.isArray(tsNode.expression?.properties)
-  );
+function unwrappedTypeNameNode(ts, typeNode) {
+  let cur = typeNode;
+  while (cur) {
+    if (ts?.isParenthesizedTypeNode?.(cur) || ts?.isTypeOperatorNode?.(cur)) {
+      cur = cur.type;
+      continue;
+    }
+    if (ts?.isArrayTypeNode?.(cur)) {
+      cur = cur.elementType;
+      continue;
+    }
+    if (
+      WRAPPER_TYPE_NAMES.has(cur.typeName?.text) &&
+      Array.isArray(cur.typeArguments) &&
+      cur.typeArguments.length === 1
+    ) {
+      cur = cur.typeArguments[0];
+      continue;
+    }
+    return cur.typeName ?? null;
+  }
+  return null;
 }
 
-export function recordImplementedSeams(tsNode, checker, snapshot) {
+function isSeamImplementationNode(ts, tsNode) {
+  if (ts?.isSatisfiesExpression?.(tsNode)) return true;
+  const init = unwrapParens(ts, tsNode.initializer);
+  if (Array.isArray(init?.properties)) return true;
+  const expr = unwrapParens(ts, tsNode.expression);
+  return !tsNode.parameters && !tsNode.name && Array.isArray(expr?.properties);
+}
+
+export function recordImplementedSeams(tsNode, checker, snapshot, ts) {
   if (isTestFile(snapshot.fileName)) return;
   const label =
     typeof tsNode.name?.text === "string"
@@ -80,8 +101,8 @@ export function recordImplementedSeams(tsNode, checker, snapshot) {
       }
     }
   }
-  const typeName = isSeamImplementationNode(tsNode)
-    ? unwrappedTypeNameNode(tsNode.type)
+  const typeName = isSeamImplementationNode(ts, tsNode)
+    ? unwrappedTypeNameNode(ts, tsNode.type)
     : null;
   const typeRefName =
     typeof typeName?.text === "string"
