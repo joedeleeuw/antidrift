@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, extname, isAbsolute, join, resolve } from "node:path";
+import { isFsReadError } from "./fs-errors.js";
 
 const SOURCE_EXTENSIONS = [
   ".ts",
@@ -238,8 +239,9 @@ function isFile(candidate) {
       existsSync(candidate) &&
       statSync(candidate).isFile()
     );
-  } catch {
-    return false;
+  } catch (cause) {
+    if (isFsReadError(cause)) return false;
+    throw cause;
   }
 }
 
@@ -297,8 +299,9 @@ function loadWorkspacePackages(workspaceRoot) {
         if (typeof manifest.name === "string") {
           packageMap.set(manifest.name, { dir: pkgDir, manifest });
         }
-      } catch {
-        continue;
+      } catch (cause) {
+        if (cause instanceof SyntaxError || isFsReadError(cause)) continue;
+        throw cause;
       }
     }
   }

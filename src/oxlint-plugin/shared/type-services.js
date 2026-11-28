@@ -4,22 +4,28 @@ import { join } from "node:path";
 const localRequire = createRequire(import.meta.url);
 let ts = null;
 
+function isMissingModuleError(cause) {
+  return (
+    typeof cause === "object" &&
+    cause !== null &&
+    cause.code === "MODULE_NOT_FOUND"
+  );
+}
+
+function tryRequireTypeScript(requireFn) {
+  try {
+    return requireFn("typescript");
+  } catch (cause) {
+    if (isMissingModuleError(cause)) return null;
+    throw cause;
+  }
+}
+
 export function getTypeScript(baseDir) {
-  if (!ts) {
-    try {
-      ts = localRequire("typescript");
-    } catch {
-      if (baseDir) {
-        try {
-          const consumerRequire = createRequire(join(baseDir, "package.json"));
-          ts = consumerRequire("typescript");
-        } catch {
-          ts = null;
-        }
-      } else {
-        ts = null;
-      }
-    }
+  if (ts) return ts;
+  ts = tryRequireTypeScript(localRequire);
+  if (!ts && baseDir) {
+    ts = tryRequireTypeScript(createRequire(join(baseDir, "package.json")));
   }
   return ts;
 }
@@ -115,8 +121,9 @@ function resolveAliasSymbol(symbol, checker) {
     return resolved && resolved !== named && resolved.name !== "unknown"
       ? namedSymbol(resolved)
       : null;
-  } catch {
-    return null;
+  } catch (cause) {
+    if (cause instanceof Error) return null;
+    throw cause;
   }
 }
 

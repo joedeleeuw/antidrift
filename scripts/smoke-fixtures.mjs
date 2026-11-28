@@ -1,3 +1,10 @@
+import {
+  swallowedFailureBadSource,
+  swallowedFailureExpectedDiagnostics,
+  swallowedFailureExpectedRules,
+  swallowedFailureGoodSource,
+} from "./swallowed-failure-smoke.mjs";
+
 const queryGateBadSource = [
   `export function ReadinessSkipView() {\n  const projects = useEntityQuery<QueryProject[]>("projects");\n  const rows = useEntityQuery<QueryProject[]>(projects.isPending ? null : "rows");\n  return <div data-rows={rows.data} />;\n}`,
   `export function AliasedReadinessSkipView() {\n  const projects = useEntityQuery<QueryProject[]>("projects");\n  const pending = projects.isPending;\n  const rows = useEntityQuery<QueryProject[]>(pending ? null : "rows");\n  return <div data-rows={rows.data} />;\n}`,
@@ -439,6 +446,7 @@ export function DrillBanner({ title, active }: { title: string; active: boolean 
   if (active && !shown) setShown(true);
   return <LeafHeader title={title} />;
 }
+${swallowedFailureBadSource}
 `;
 
 export const goodSource = `
@@ -671,6 +679,7 @@ export async function consumeStreamSafely(stream: ReadableStream<Uint8Array>) {
     reader.releaseLock();
   }
 }
+${swallowedFailureGoodSource}
 `;
 
 export const expectedRules = [
@@ -702,6 +711,7 @@ export const expectedRules = [
   "antidrift/no-path-prefix-containment",
   "antidrift/no-inline-style-colors",
   "antidrift/valid-type-predicate",
+  ...swallowedFailureExpectedRules,
 ];
 
 export const expectedDiagnostics = [
@@ -960,4 +970,5 @@ export const expectedDiagnostics = [
       "Hardcoded color '#666' in 'color' breaks dark mode. Use a CSS variable or Tailwind class instead.",
     count: 1,
   },
+  ...swallowedFailureExpectedDiagnostics,
 ];

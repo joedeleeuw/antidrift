@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { isBuiltin } from "node:module";
 import { dirname, join, resolve } from "node:path";
+import { isFsReadError } from "../shared/fs-errors.js";
 import { isRuleFile, scopeProperties } from "../shared/rule-scope.js";
 import { isTypeOnlyModule } from "../shared/scope.js";
 import { packageOwner } from "./package-owner.js";
@@ -76,7 +77,8 @@ function readConfigAliases(configPath, visiting = new Set()) {
   let config;
   try {
     config = JSON.parse(stripJsonc(readFileSync(configPath, "utf8")));
-  } catch {
+  } catch (cause) {
+    if (!(cause instanceof SyntaxError) && !isFsReadError(cause)) throw cause;
     const empty = emptyAliases();
     aliasesByConfig.set(configPath, empty);
     return empty;

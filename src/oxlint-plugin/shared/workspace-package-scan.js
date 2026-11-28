@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { isFsReadError } from "./fs-errors.js";
 import { recordImplementedSeams } from "./implemented-seams.js";
 import { isTestFile } from "./scope.js";
 import { getTypeScript } from "./type-services.js";
@@ -539,8 +540,9 @@ function collectPackageTsFiles(dirPath, depth, collectedFiles) {
   let entries = [];
   try {
     entries = readdirSync(dirPath, { withFileTypes: true });
-  } catch {
-    return;
+  } catch (cause) {
+    if (isFsReadError(cause)) return;
+    throw cause;
   }
   for (const entry of entries) {
     if (
@@ -584,7 +586,8 @@ export function syncUnloadedWorkspacePackages(workspaceState, packagePriority) {
     let mtimeMs = 0;
     try {
       mtimeMs = statSync(fileName).mtimeMs;
-    } catch {
+    } catch (cause) {
+      if (!isFsReadError(cause)) throw cause;
       if (existing) {
         workspaceState.fileSnapshots.delete(fileName);
         changed = true;
@@ -602,8 +605,9 @@ export function syncUnloadedWorkspacePackages(workspaceState, packagePriority) {
       snapshot.mtimeMs = mtimeMs;
       workspaceState.fileSnapshots.set(fileName, snapshot);
       changed = true;
-    } catch {
-      continue;
+    } catch (cause) {
+      if (isFsReadError(cause)) continue;
+      throw cause;
     }
   }
   return changed;

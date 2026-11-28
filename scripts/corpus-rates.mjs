@@ -14,6 +14,7 @@ import tsParser from "@typescript-eslint/parser";
 import { ESLint } from "eslint";
 
 import { createEslintConfig, createOxlintConfig, rules } from "../src/index.js";
+import { isFsReadError } from "../src/oxlint-plugin/shared/fs-errors.js";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..");
 const OXLINT_BIN = resolve(REPO_ROOT, "node_modules/.bin/oxlint");
@@ -177,8 +178,9 @@ function scanRepoAst(target, relFiles, configFile, stats, sampleLimit) {
     let payload;
     try {
       payload = JSON.parse(stdout);
-    } catch {
-      continue;
+    } catch (cause) {
+      if (cause instanceof SyntaxError) continue;
+      throw cause;
     }
     for (const diagnostic of payload.diagnostics ?? []) {
       const rule = normalizeRuleId(diagnostic.code);
@@ -262,8 +264,9 @@ function hasAnyTsConfig(repoDir) {
       for (const entry of readdirSync(dir)) {
         if (existsSync(join(dir, entry, "tsconfig.json"))) return true;
       }
-    } catch {
-      continue;
+    } catch (cause) {
+      if (isFsReadError(cause)) continue;
+      throw cause;
     }
   }
   return false;
@@ -288,8 +291,9 @@ async function scanRepoTyped(target, relFiles, options, stats) {
         try {
           const batchReports = await eslint.lintFiles(batch);
           return [...accumulated, ...batchReports];
-        } catch {
-          return accumulated;
+        } catch (cause) {
+          if (cause instanceof Error) return accumulated;
+          throw cause;
         }
       }),
     Promise.resolve([])
@@ -311,7 +315,7 @@ async function scanRepoTyped(target, relFiles, options, stats) {
 
 function describeScope(options) {
   if (options.ruleFilter) return `filtered (${options.ruleFilter.size} rules)`;
-  return options.presets === "all" ? "all (68 rules)" : "core (54 rules)";
+  return options.presets === "all" ? "all (71 rules)" : "core (57 rules)";
 }
 
 function formatReport(stats, options) {

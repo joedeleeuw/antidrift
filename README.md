@@ -13,7 +13,7 @@ Every rule is authored against standard `ESTree` + `sourceCode` + `ScopeManager`
 
 ## Presets
 
-Default `createOxlintConfig()` / `createEslintConfig()` enable the **54 core rules** (`recommendedRules`: 36 AST-only + 18 TypeChecker-enhanced). Pass `presets` to opt into stack or org rule groups (68 registered rules total):
+Default `createOxlintConfig()` / `createEslintConfig()` enable the **57 core rules** (`recommendedRules`: 39 AST-only + 18 TypeChecker-enhanced). Pass `presets` to opt into stack or org rule groups (71 registered rules total):
 
 - `"react-ui"` (9): Radix/shadcn, Tailwind, RTL, and devtools hygiene (`icon-button-requires-tooltip`, `no-adhoc-loader`, `no-dialog-trigger-menu-item`, `no-disabled-tooltip-trigger`, `no-duplicated-conditional-classnames`, `no-inline-style-colors`, `no-physical-properties`, `no-portal-under-interactive-ancestor`, `no-static-devtools-import`)
 - `"convex"` (1): `require-convex-return-validator`
@@ -42,7 +42,7 @@ export default defineConfig({
 
 ## Two-Host Setup (Oxlint + Typed ESLint)
 
-To run the 36 core AST-only rules in Oxlint and the 18 core TypeChecker-enhanced rules in Typed ESLint without duplicate diagnostics (add matching `presets` to both configs when using opt-in presets):
+To run the 39 core AST-only rules in Oxlint and the 18 core TypeChecker-enhanced rules in Typed ESLint without duplicate diagnostics (add matching `presets` to both configs when using opt-in presets):
 
 ```ts
 // oxlint.config.mts
@@ -80,6 +80,14 @@ export default [
   }),
 ];
 ```
+
+### Swallowed-failure rules
+
+Three AST-only core rules target failure-swallowing patterns across both Oxlint and ESLint:
+
+- **`antidrift/no-catch-substitute`**: flags `catch` clauses whose binding is omitted or unread without rethrowing on every path, catches whose post-narrowing fallthrough substitutes a fixed value or status instead of rethrowing (while allowing `if (isMissing(e)) return null; throw e;` and `if (!(e instanceof Known)) throw e; return status;`), catches inside loops or stream/event callbacks that only log and drop the failure, and Promise `.catch` handlers that ignore the rejection and substitute a value. `finally` blocks are always exempt (including `await handle.close().catch(() => undefined)`). Outside `finally`, `.catch(() => <non-undefined>)` is always flagged; `.catch(() => undefined)` / `.catch(() => {})` is flagged on non-disposal call expressions (such as `await response.json().catch(() => undefined)`), while settlement guards on existing promise references (`tail = run.catch(() => undefined)`, `void aborted.catch(() => undefined)`) and discarded disposal calls (`void stopListener().catch(() => undefined)`) are exempt.
+- **`antidrift/no-silent-schema-default`**: flags unchecked `schema.safeParse(x).data` (and destructuring `{ data }` without `success`/`error`), conditionals on a `safeParse` result's `.success` whose failure branch substitutes a value instead of throwing or reporting `.error` / returning an explicit failure response, and schema `.catch(<non-function value>)` (distinguished from Promise `.catch(fn)`). Accepts an opt-in `disallowDefaultInFiles: string[]` glob list (empty by default) to also forbid `.default(...)` on shared contract schema fields (for example `["packages/shared/**"]`), keeping CLI/UI schema defaults unaffected unless opted in.
+- **`antidrift/no-error-text-classification`**: flags decisions made from error message or process `stderr` text via `.includes()`, `.startsWith()`, `.endsWith()`, `.match()`, or regex `.test()` (tracing through local `const` normalizations such as `cause instanceof Error ? cause.message.toLowerCase() : ""` and `errorText(cause)`), while exempting `assert`/`expect` checks.
 
 ### Progressive type information
 

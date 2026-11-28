@@ -32,14 +32,15 @@ import {
   expectedRules,
   goodSource,
 } from "./smoke-fixtures.mjs";
+import { runSwallowedFailureOptInSmoke } from "./swallowed-failure-smoke.mjs";
 import { runTypedEslintSmoke } from "./typed-eslint-smoke.mjs";
 import { runVagueNamesSmoke } from "./vague-names-smoke.mjs";
 
 const repoRoot = resolve(import.meta.dirname, "..");
-const expectedRuleCount = 68;
-const expectedCoreCount = 54;
+const expectedRuleCount = 71;
+const expectedCoreCount = 57;
 const expectedCoreTypedCount = 18;
-const expectedCoreAstCount = 36;
+const expectedCoreAstCount = 39;
 const expectedTotalTypedCount = 19;
 
 assert.equal(antidriftPlugin.meta.name, "antidrift");
@@ -319,6 +320,7 @@ try {
     oxlintBin,
     oxlintConfigFile,
   });
+  runSwallowedFailureOptInSmoke({ workDir, repoRoot, oxlintBin });
 
   await runTypedEslintSmoke({
     workDir,

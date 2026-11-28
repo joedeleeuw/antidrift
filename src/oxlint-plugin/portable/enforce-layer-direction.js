@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, extname, relative, resolve } from "node:path";
+import { isFsReadError } from "../shared/fs-errors.js";
 import {
   isRuleFile,
   ruleFilename,
@@ -84,8 +85,9 @@ function extractDataHooksFromFile(filePath) {
         if (QUERY_HOOK_NAME_RE.test(name)) hooks.add(name);
       }
     }
-  } catch {
-    return hooks;
+  } catch (cause) {
+    if (isFsReadError(cause)) return hooks;
+    throw cause;
   }
   siblingHookCache.set(filePath, hooks);
   return hooks;

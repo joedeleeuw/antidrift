@@ -19,11 +19,13 @@ import noAsyncArrayMethodRule from "./portable/no-async-array-method.js";
 import noAsyncIoHazardRule from "./portable/no-async-io-hazard.js";
 import noAuthTokenInWebStorageRule from "./portable/no-auth-token-in-web-storage.js";
 import noAwaitedBuilderUnionRule from "./portable/no-awaited-builder-union.js";
+import noCatchSubstituteRule from "./portable/no-catch-substitute.js";
 import noCompatNamesRule from "./portable/no-compat-names.js";
 import noDialogTriggerMenuItemRule from "./portable/no-dialog-trigger-menu-item.js";
 import noDisabledTooltipTriggerRule from "./portable/no-disabled-tooltip-trigger.js";
 import ruleNoDuplicatedConditionalClassnames from "./portable/no-duplicated-conditional-classnames.js";
 import noEagerSingletonRule from "./portable/no-eager-singleton.js";
+import noErrorTextClassificationRule from "./portable/no-error-text-classification.js";
 import ruleNoFallbackChain from "./portable/no-fallback-chain.js";
 import noHandrolledResourceLifecycleCellsRule from "./portable/no-handrolled-resource-lifecycle-cells.js";
 import noHostPathLiteralRule from "./portable/no-host-path-literal.js";
@@ -37,6 +39,7 @@ import { noQueryEnvelopeLeakRule } from "./portable/no-query-envelope-leak.js";
 import noRawTouchablesRule from "./portable/no-raw-touchables.js";
 import noRelativeCrossPackageImportsRule from "./portable/no-relative-cross-package-imports.js";
 import ruleNoSentinelAbsenceFallback from "./portable/no-sentinel-absence-fallback.js";
+import noSilentSchemaDefaultRule from "./portable/no-silent-schema-default.js";
 import noStaticDevtoolsImportRule from "./portable/no-static-devtools-import.js";
 import noTimingSafeEqualLengthOracleRule from "./portable/no-timing-safe-equal-length-oracle.js";
 import noUnboundWidgetCaptureRule from "./portable/no-unbound-widget-capture.js";
@@ -131,6 +134,7 @@ const rawRules = {
   "no-async-io-hazard": noAsyncIoHazardRule,
   "no-auth-token-in-web-storage": noAuthTokenInWebStorageRule,
   "no-awaited-builder-union": noAwaitedBuilderUnionRule,
+  "no-catch-substitute": noCatchSubstituteRule,
   "no-closed-string-parameter": noClosedStringParameterRule,
   "no-compat-names": noCompatNamesRule,
   "no-contract-appeasement-projection": noContractAppeasementProjectionRule,
@@ -139,6 +143,7 @@ const rawRules = {
   "no-duplicated-conditional-classnames":
     ruleNoDuplicatedConditionalClassnames(),
   "no-eager-singleton": noEagerSingletonRule,
+  "no-error-text-classification": noErrorTextClassificationRule,
   "no-explicit-type-arguments-on-owned-api":
     noExplicitTypeArgumentsOnOwnedApiRule,
   "no-external-decode-in-tsx": noExternalDecodeInTsxRule,
@@ -164,6 +169,7 @@ const rawRules = {
   "no-relative-cross-package-imports": noRelativeCrossPackageImportsRule,
   "no-sentinel-absence-fallback": ruleNoSentinelAbsenceFallback(),
   "no-service-constructor-imports": noServiceConstructorImportsRule,
+  "no-silent-schema-default": noSilentSchemaDefaultRule,
   "no-static-devtools-import": noStaticDevtoolsImportRule,
   "no-structural-type-fork": noStructuralTypeForkRule,
   "no-timing-safe-equal-length-oracle": noTimingSafeEqualLengthOracleRule,
