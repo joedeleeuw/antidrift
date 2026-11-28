@@ -256,9 +256,20 @@ export function extractOmitClause(nodes) {
   return null;
 }
 
+function isNegativeExclusionMember(member, omittedKeys) {
+  const fieldName = staticPropertyKey(member);
+  return Boolean(
+    fieldName &&
+    omittedKeys.includes(fieldName) &&
+    member?.optional &&
+    member.typeAnnotation?.typeAnnotation?.type === "TSNeverKeyword"
+  );
+}
+
 function isWidenedTypeMember(member) {
-  if (member?.optional) return true;
   const ann = member?.typeAnnotation?.typeAnnotation;
+  if (ann?.type === "TSNeverKeyword") return false;
+  if (member?.optional) return true;
   return (
     ann?.type === "TSUnionType" &&
     ann.types.some((part) => ABSENT_TYPE_KINDS.has(part.type))
@@ -388,6 +399,9 @@ export function checkOmitTypeFork(
   if (
     !reportedWidening &&
     !baseMembers &&
+    !addedMembers.every((member) =>
+      isNegativeExclusionMember(member, omittedKeys)
+    ) &&
     isForeignOwnerBase(baseType, context)
   ) {
     context.report({

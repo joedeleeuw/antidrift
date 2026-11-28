@@ -23,6 +23,29 @@ const isBroadEntryType = (typeNode) => {
   return unwrapped.type === "TSTypeLiteral" && unwrapped.members.length === 0;
 };
 
+const isOpenIndexKeyType = (typeNode) => {
+  const unwrapped = unwrapReadonlyType(typeNode);
+  if (!unwrapped) return false;
+  if (
+    unwrapped.type === "TSStringKeyword" ||
+    unwrapped.type === "TSNumberKeyword" ||
+    unwrapped.type === "TSSymbolKeyword"
+  ) {
+    return true;
+  }
+  if (
+    unwrapped.type === "TSTypeReference" &&
+    isIdentifier(unwrapped.typeName, "PropertyKey")
+  ) {
+    return true;
+  }
+  return (
+    unwrapped.type === "TSUnionType" &&
+    unwrapped.types.length > 0 &&
+    unwrapped.types.every(isOpenIndexKeyType)
+  );
+};
+
 const classifyRecordSatisfies = (typeNode) => {
   const outer = unwrapReadonlyType(typeNode);
   if (
@@ -36,7 +59,14 @@ const classifyRecordSatisfies = (typeNode) => {
       inner?.type === "TSTypeReference" &&
       isIdentifier(inner.typeName, "Record")
     ) {
-      return "noPartialRecordSatisfies";
+      const typeArguments = inner.typeArguments?.params ?? [];
+      if (typeArguments.length === 2 && isBroadEntryType(typeArguments[1])) {
+        return "noBroadValueRecordSatisfies";
+      }
+      if (typeArguments.length === 2 && !isOpenIndexKeyType(typeArguments[0])) {
+        return "noPartialRecordSatisfies";
+      }
+      return null;
     }
   }
   if (
@@ -67,12 +97,7 @@ const isObjectLiteralExpression = (node) => {
 
 export const recordSatisfiesErasureMessages = {
   noPartialRecordSatisfies:
-    "Don't pin an object literal with `satisfies Partial<Record<...>>` " +
-    "— Partial cancels the totality check satisfies would otherwise " +
-    "give you, so a union member can silently fall through. Make the " +
-    "record total (explicit 'none'/false/null per member), narrow the " +
-    "key union, or add an eslint-disable naming what absence means " +
-    "for genuinely sparse data.",
+    "Don't pin an object literal with `satisfies Partial<Record<ClosedKey, V>>` — Partial cancels the totality check `satisfies` would otherwise enforce, so a union member can silently fall through. Make the record total (explicit value or `null` per member) or narrow the key union.",
   noBroadValueRecordSatisfies:
     "Don't pin an object literal with `satisfies Record<K, unknown | any | object | {}>` — an erased value type hides malformed entries; specify the concrete entry contract.",
 };

@@ -7,6 +7,12 @@ export type AntidriftPresetName =
 
 export type AntidriftPresetSelection = AntidriftPresetName | "all";
 
+export type AntidriftRuleSeverity = "off" | "warn" | "error" | 0 | 1 | 2;
+
+export type AntidriftRuleEntry =
+  | AntidriftRuleSeverity
+  | [AntidriftRuleSeverity, ...unknown[]];
+
 export declare const defaultIgnorePatterns: readonly string[];
 
 export declare const typedRuleNames: readonly string[];
@@ -29,7 +35,7 @@ export declare const astOnlyRules: Readonly<Record<string, "error">>;
 
 export interface CreateOxlintConfigOptions {
   readonly pluginSpecifier?: string;
-  readonly rules?: Readonly<Record<string, unknown>>;
+  readonly rules?: Readonly<Record<string, AntidriftRuleEntry>>;
   readonly ignorePatterns?: readonly string[];
   readonly typedRules?: boolean;
   readonly presets?: readonly AntidriftPresetSelection[];
@@ -37,7 +43,7 @@ export interface CreateOxlintConfigOptions {
 
 export interface AntidriftOxlintConfig {
   readonly jsPlugins: string[];
-  readonly rules: Record<string, unknown>;
+  readonly rules: Record<string, AntidriftRuleEntry>;
   readonly ignorePatterns: string[];
 }
 

@@ -7,10 +7,10 @@ import {
   presetRuleNames,
   presetRules,
   recommendedRules,
-  selectAntidriftRules,
   typedRuleNames,
   typedRules,
 } from "../oxlint-config/index.js";
+import { selectAntidriftRules } from "../oxlint-config/select-rules.js";
 import { antidriftPlugin } from "../oxlint-plugin/index.js";
 
 export {
@@ -47,7 +47,7 @@ export function createEslintConfig(options = {}) {
   }
   return {
     name: typedOnly ? "antidrift/typed" : "antidrift/recommended",
-    ...(Array.isArray(files) && files.length > 0 ? { files } : {}),
+    ...(Array.isArray(files) && files.length > 0 ? { files: [...files] } : {}),
     ignores: [...new Set([...defaultIgnorePatterns, ...ignores])],
     languageOptions: {
       parser: tsParser,

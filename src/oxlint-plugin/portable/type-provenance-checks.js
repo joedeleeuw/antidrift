@@ -35,9 +35,63 @@ function resolvesToUiModule(typeNode, sourceCode) {
   );
 }
 
-function isInsideUnionType(node) {
-  for (let cur = node.parent; cur; cur = cur.parent) {
-    if (cur.type === "TSUnionType") return true;
+const NULLISH_TYPE_NODES = new Set([
+  "TSNullKeyword",
+  "TSUndefinedKeyword",
+  "TSVoidKeyword",
+]);
+
+function propertySignatureName(node) {
+  if (node.computed) return null;
+  if (node.key?.type === "Identifier") return node.key.name;
+  return node.key?.type === "Literal" && typeof node.key.value === "string"
+    ? node.key.value
+    : null;
+}
+
+function unionHasAlternativeVariant(unionNode, ownBranch) {
+  return (unionNode.types ?? []).some(
+    (branch) => branch !== ownBranch && !NULLISH_TYPE_NODES.has(branch.type)
+  );
+}
+
+function omitTypeOmitsKey(typeNode, propName) {
+  if (
+    typeNode?.type !== "TSTypeReference" ||
+    typeReferenceName(typeNode) !== "Omit"
+  ) {
+    return false;
+  }
+  const keyArg = typeNode.typeArguments?.params?.[1];
+  const parts = keyArg?.type === "TSUnionType" ? keyArg.types : [keyArg];
+  return parts.some(
+    (part) =>
+      part?.type === "TSLiteralType" &&
+      part.literal?.type === "Literal" &&
+      part.literal.value === propName
+  );
+}
+
+function isNegativeOmitProperty(node) {
+  const propName = propertySignatureName(node);
+  if (!propName || node.parent?.type !== "TSTypeLiteral") return false;
+  let cur = node.parent;
+  while (cur.parent?.type === "TSParenthesizedType") cur = cur.parent;
+  if (cur.parent?.type !== "TSIntersectionType") return false;
+  return (cur.parent.types ?? []).some(
+    (sibling) => sibling !== cur && omitTypeOmitsKey(sibling, propName)
+  );
+}
+
+function isInsideMutuallyExclusiveType(node) {
+  let prev = node;
+  for (let cur = node.parent; cur; prev = cur, cur = cur.parent) {
+    if (cur.type === "TSUnionType") {
+      return unionHasAlternativeVariant(cur, prev);
+    }
+    if (cur.type === "TSConditionalType") {
+      return cur.trueType === prev || cur.falseType === prev;
+    }
     if (
       cur.type !== "TSTypeLiteral" &&
       cur.type !== "TSIntersectionType" &&
@@ -80,8 +134,14 @@ function isNamedTypeUsedInUnion(nameNode, sourceCode) {
   if (!binding) return false;
   return binding.references.some((ref) => {
     if (ref.identifier === nameNode) return false;
-    for (let cur = ref.identifier.parent; cur; cur = cur.parent) {
-      if (cur.type === "TSUnionType") return true;
+    let prev = ref.identifier;
+    for (let cur = ref.identifier.parent; cur; prev = cur, cur = cur.parent) {
+      if (cur.type === "TSUnionType") {
+        return unionHasAlternativeVariant(cur, prev);
+      }
+      if (cur.type === "TSConditionalType") {
+        return cur.trueType === prev || cur.falseType === prev;
+      }
       if (
         cur.type !== "TSTypeReference" &&
         cur.type !== "TSIntersectionType" &&
@@ -101,13 +161,15 @@ export function checkOptionalNeverProperty(node, context) {
   ) {
     return;
   }
-  if (isInsideUnionType(node)) return;
+  if (isNegativeOmitProperty(node) || isInsideMutuallyExclusiveType(node)) {
+    return;
+  }
   const ownerId = enclosingDeclaredTypeName(node);
   if (isNamedTypeUsedInUnion(ownerId, context.sourceCode)) return;
   context.report({
     node,
     message:
-      "Do not use `prop?: never` tombstone properties on standalone contracts; remove the field, derive with `Omit<Base, ...>`, or model mutually exclusive variants in a union.",
+      "Do not use `prop?: never` tombstone properties on standalone contracts; remove the field, pair with `Omit<Base, ...>`, or model mutually exclusive variants in a union.",
   });
 }
 

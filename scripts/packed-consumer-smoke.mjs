@@ -303,6 +303,24 @@ function verifyOxlintOnlyConsumer({
   });
 }
 
+function symlinkConsumerDeps(consumerDir, repoRoot) {
+  mkdirSync(join(consumerDir, "node_modules/@typescript-eslint"), {
+    recursive: true,
+  });
+  for (const pkg of [
+    "@typescript-eslint/parser",
+    "typescript",
+    "oxlint",
+    "eslint",
+  ]) {
+    symlinkSync(
+      resolve(repoRoot, "node_modules", pkg),
+      join(consumerDir, "node_modules", pkg),
+      "dir"
+    );
+  }
+}
+
 function setupPackedTypedConsumer(tarballPath, workDir, repoRoot) {
   const consumerDir = join(workDir, "packed-typed-consumer");
   const pkgDir = join(consumerDir, "node_modules/@joedeleeuw/antidrift");
@@ -339,20 +357,36 @@ function setupPackedTypedConsumer(tarballPath, workDir, repoRoot) {
     }),
     "utf8"
   );
-  mkdirSync(join(consumerDir, "node_modules/@typescript-eslint"), {
-    recursive: true,
-  });
-  symlinkSync(
-    resolve(repoRoot, "node_modules/@typescript-eslint/parser"),
-    join(consumerDir, "node_modules/@typescript-eslint/parser"),
-    "dir"
-  );
-  symlinkSync(
-    resolve(repoRoot, "node_modules/typescript"),
-    join(consumerDir, "node_modules/typescript"),
-    "dir"
-  );
+  symlinkConsumerDeps(consumerDir, repoRoot);
   return consumerDir;
+}
+
+function verifyHostConfigTypecheck(consumerDir, repoRoot) {
+  const probePath = join(consumerDir, "host-config-types.ts");
+  writeFileSync(
+    probePath,
+    [
+      'import { defineConfig as defineOxlintConfig } from "oxlint";',
+      'import { defineConfig as defineEslintConfig } from "eslint/config";',
+      'import { createOxlintConfig } from "@joedeleeuw/antidrift/oxlint-config";',
+      'import { createEslintConfig } from "@joedeleeuw/antidrift/eslint-config";',
+      "",
+      'const antidriftOxlint = createOxlintConfig({ presets: ["react-ui"] });',
+      "export const oxlintConfig = defineOxlintConfig({",
+      "  jsPlugins: [...antidriftOxlint.jsPlugins],",
+      "  rules: { ...antidriftOxlint.rules },",
+      "});",
+      "export const eslintConfig = defineEslintConfig(",
+      '  createEslintConfig({ files: ["**/*.{ts,tsx}"], presets: ["org"] })',
+      ");",
+    ].join("\n"),
+    "utf8"
+  );
+  execFileSync(
+    resolve(repoRoot, "node_modules/.bin/tsc"),
+    ["-p", join(consumerDir, "tsconfig.json"), "--pretty", "false"],
+    { cwd: consumerDir, encoding: "utf8" }
+  );
 }
 
 async function verifyPackedTypedConsumer({
@@ -362,6 +396,7 @@ async function verifyPackedTypedConsumer({
   createEslintConfig,
 }) {
   const consumerDir = setupPackedTypedConsumer(tarballPath, workDir, repoRoot);
+  verifyHostConfigTypecheck(consumerDir, repoRoot);
   const typedGood = join(consumerDir, "good.ts");
   const typedBad = join(consumerDir, "bad.ts");
   writeFileSync(

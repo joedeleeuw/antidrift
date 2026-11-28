@@ -99,6 +99,8 @@ export function conflatedParse(raw: string) {
 export const ingressRequestSchema = z.object({ name: z.string() });
 
 export const erasedTable = { a: 1 } satisfies Record<"a", unknown>;
+type ClosedMode = "a" | "b";
+export const partialClosedTable = { a: 1 } satisfies Partial<Record<ClosedMode, number>>;
 
 export function loadProject(id: string) {
   return id;
@@ -112,6 +114,16 @@ export function redundantFallthrough(flag: boolean) {
     return null;
   }
   return null;
+}
+
+export function redundantSwitchGuard(kind: "a" | "b", flag: boolean) {
+  switch (kind) {
+    case "a":
+      if (flag) return "same";
+      return "same";
+    default:
+      return "other";
+  }
 }
 
 export function useLoadingEmpty(query: { isLoading: boolean; data: string[] }) {
@@ -173,6 +185,26 @@ export function isolatedParseGood(raw: string) {
 }
 
 export const concreteLookup = { alpha: 1, beta: 2 } satisfies Record<string, number>;
+export const openPartialLookup = { alpha: 1 } as const satisfies Partial<Record<string, number>>;
+
+export function sideEffectGuard(flush: () => boolean) {
+  if (flush()) return "done";
+  return "done";
+}
+
+export function overloadNarrowingGuard(payload: string | ArrayBuffer) {
+  if (typeof payload === "string") {
+    return Buffer.from(payload);
+  }
+  return Buffer.from(payload);
+}
+
+export function distinctRawTemplates({ escaped }: { escaped: boolean }) {
+  if (escaped) {
+    return String.raw\`\\.\`;
+  }
+  return String.raw\`.\`;
+}
 
 export function ListView({ items }: { items: Array<{ id: string }> }) {
   return <VirtualList data={items} data-row-count={items.length} />;
@@ -339,6 +371,12 @@ export interface ForbiddenPropShape {
   legacyFlag?: never;
 }
 
+interface NullableTombstone {
+  id: string;
+  obsolete?: never;
+}
+export type MaybeNullableTombstone = NullableTombstone | undefined;
+
 export async function readPhantomD1(db: FakeD1Database) {
   return db.prepare("SELECT id, title FROM items LIMIT 1").first<{ id: string; title: string }>();
 }
@@ -483,6 +521,14 @@ interface BankPaymentVariant {
   iban: string;
 }
 export type PaymentVariant = CardPaymentVariant | BankPaymentVariant;
+
+export type RedactedEntity = Omit<RichDomainEntity, "archivedAt"> & {
+  archivedAt?: never;
+};
+
+export type ConditionalExclusion<Mode extends boolean> = Mode extends true
+  ? { waitMs: number; skipLocked?: never }
+  : { waitMs?: never; skipLocked: boolean };
 
 export function isCheckedPair(
   raw: unknown
@@ -714,6 +760,16 @@ async function runTypedAlgebraicChecks(projectDir, repoRoot) {
     boundedReadHits.length >= 3,
     `Expected require-bounded-body-read on request.json(), fakeCapForAwaitLoop, and fakeCapInboundLoop, got: ${JSON.stringify(boundedReadHits)}`
   );
+  const tombstoneHits = badReport.messages.filter(
+    (diag) =>
+      diag.ruleId === "antidrift/no-structural-type-fork" &&
+      diag.message.includes("tombstone properties")
+  );
+  assert.equal(
+    tombstoneHits.length,
+    2,
+    `Expected 2 tombstone prop?: never diagnostics (ForbiddenPropShape + NullableTombstone), got: ${JSON.stringify(tombstoneHits)}`
+  );
 
   const [privateUnionReport] = await eslint.lintFiles([privateUnionFile]);
   assert.ok(
@@ -741,12 +797,23 @@ function assertAstBadDiagnostics(badDiags) {
     "non-deterministic",
     "truncated with `.slice(...)`",
     "`reject` callback is never used",
+    "Partial cancels the totality check",
   ]) {
     assert.ok(
       badMessages.some((message) => message.includes(needle)),
       `Expected AST smoke diagnostic containing ${JSON.stringify(needle)}, got: ${JSON.stringify(badMessages)}`
     );
   }
+  const redundantGuardHits = badDiags.filter(
+    (diag) =>
+      diag.code === "antidrift(no-redundant-guard)" ||
+      diag.code === "antidrift/no-redundant-guard"
+  );
+  assert.equal(
+    redundantGuardHits.length,
+    2,
+    `Expected 2 no-redundant-guard diagnostics (block + switch case), got: ${JSON.stringify(redundantGuardHits)}`
+  );
 }
 
 export async function runAlgebraicRulesSmoke({

@@ -101,6 +101,29 @@ assert.throws(
   RangeError,
   "Unknown preset name must fail loudly with RangeError"
 );
+assert.throws(
+  () => createOxlintConfig({ presets: ["toString"] }),
+  RangeError,
+  "Inherited Object.prototype key must fail with RangeError"
+);
+assert.throws(
+  () => createOxlintConfig({ presets: "expo" }),
+  TypeError,
+  "Non-array presets must fail loudly with TypeError"
+);
+assert.equal(
+  createOxlintConfig({ typedRules: false, presets: ["effect"] }).rules[
+    "antidrift/no-service-constructor-imports"
+  ],
+  undefined,
+  "typedRules: false must exclude typed effect preset rules"
+);
+const oxlintConfigExports = await import("../src/oxlint-config/index.js");
+assert.equal(
+  "selectAntidriftRules" in oxlintConfigExports,
+  false,
+  "Internal selectAntidriftRules helper must not leak on public oxlint-config exports"
+);
 
 for (const [name, rule] of Object.entries(rules)) {
   assert.equal(

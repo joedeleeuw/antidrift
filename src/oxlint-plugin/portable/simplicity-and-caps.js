@@ -330,8 +330,21 @@ const AST_META_KEYS = new Set([
   "range",
   "start",
   "end",
-  "raw",
   "extra",
+]);
+const SIDE_EFFECT_NODE_TYPES = new Set([
+  "AssignmentExpression",
+  "AwaitExpression",
+  "CallExpression",
+  "NewExpression",
+  "TaggedTemplateExpression",
+  "UpdateExpression",
+  "YieldExpression",
+]);
+const NESTED_FUNCTION_TYPES = new Set([
+  "ArrowFunctionExpression",
+  "FunctionDeclaration",
+  "FunctionExpression",
 ]);
 
 function singleExitStatement(stmt) {
@@ -364,29 +377,113 @@ function sameAstNode(left, right) {
     );
   }
   if (left.type !== right.type) return false;
+  const isAstRecord = typeof left.type === "string";
   const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
   for (const key of keys) {
-    if (AST_META_KEYS.has(key)) continue;
+    if (AST_META_KEYS.has(key) || (isAstRecord && key === "raw")) continue;
     if (!sameAstNode(left[key], right[key])) return false;
   }
   return true;
 }
 
-function checkIdenticalGuardFallthrough(blockNode, context) {
-  const statements = blockNode.body ?? [];
+function containsMatchingNode(rootNode, sourceCode, predicate) {
+  const pending = [rootNode];
+  while (pending.length > 0) {
+    const current = pending.pop();
+    if (!current || typeof current.type !== "string") continue;
+    if (predicate(current)) return true;
+    if (current !== rootNode && NESTED_FUNCTION_TYPES.has(current.type)) {
+      continue;
+    }
+    for (const key of sourceCode.visitorKeys[current.type] ?? []) {
+      for (const child of [current[key]].flat()) {
+        if (child?.type) pending.push(child);
+      }
+    }
+  }
+  return false;
+}
+
+function collectTypeGuardIdentifiers(testNode, out = new Set()) {
+  if (!testNode || typeof testNode.type !== "string") return out;
+  if (testNode.type === "ParenthesizedExpression") {
+    return collectTypeGuardIdentifiers(testNode.expression, out);
+  }
+  if (testNode.type === "UnaryExpression" && testNode.operator === "!") {
+    return collectTypeGuardIdentifiers(testNode.argument, out);
+  }
+  if (testNode.type === "LogicalExpression") {
+    collectTypeGuardIdentifiers(testNode.left, out);
+    return collectTypeGuardIdentifiers(testNode.right, out);
+  }
+  if (testNode.type !== "BinaryExpression") return out;
+  if (
+    testNode.operator === "instanceof" &&
+    testNode.left?.type === "Identifier"
+  ) {
+    out.add(testNode.left.name);
+  } else if (
+    testNode.operator === "in" &&
+    testNode.right?.type === "Identifier"
+  ) {
+    out.add(testNode.right.name);
+  } else {
+    for (const side of [testNode.left, testNode.right]) {
+      if (
+        side?.type === "UnaryExpression" &&
+        side.operator === "typeof" &&
+        side.argument?.type === "Identifier"
+      ) {
+        out.add(side.argument.name);
+      }
+    }
+  }
+  return out;
+}
+
+function usesNarrowedDispatch(exitArg, narrowedNames, sourceCode) {
+  if (!exitArg || narrowedNames.size === 0) return false;
+  return containsMatchingNode(
+    exitArg,
+    sourceCode,
+    (candidate) =>
+      (candidate.type === "CallExpression" ||
+        candidate.type === "NewExpression" ||
+        candidate.type === "MemberExpression") &&
+      containsMatchingNode(
+        candidate,
+        sourceCode,
+        (inner) => inner.type === "Identifier" && narrowedNames.has(inner.name)
+      )
+  );
+}
+
+function checkIdenticalGuardFallthrough(statements, context) {
+  if (!Array.isArray(statements) || statements.length < 2) return;
+  const sourceCode = context.sourceCode;
   for (let idx = 0; idx < statements.length - 1; idx += 1) {
     const stmt = statements[idx];
     if (stmt.type !== "IfStatement" || stmt.alternate !== null) continue;
     const branchExit = singleExitStatement(stmt.consequent);
     const nextExit = singleExitStatement(statements[idx + 1]);
     if (!branchExit || !nextExit || branchExit.type !== nextExit.type) continue;
-    if (sameAstNode(branchExit.argument, nextExit.argument)) {
-      context.report({
-        node: stmt,
-        message:
-          "Redundant guard branch returns/throws the exact same value as the immediately following fallthrough statement; delete the no-op branch.",
-      });
+    if (!sameAstNode(branchExit.argument, nextExit.argument)) continue;
+    if (
+      containsMatchingNode(stmt.test, sourceCode, (candidate) =>
+        SIDE_EFFECT_NODE_TYPES.has(candidate.type)
+      )
+    ) {
+      continue;
     }
+    const narrowedNames = collectTypeGuardIdentifiers(stmt.test);
+    if (usesNarrowedDispatch(branchExit.argument, narrowedNames, sourceCode)) {
+      continue;
+    }
+    context.report({
+      node: stmt,
+      message:
+        "Redundant guard branch returns/throws the exact same value as the immediately following fallthrough statement; delete the no-op branch.",
+    });
   }
 }
 
@@ -395,7 +492,7 @@ export const noRedundantGuardRule = {
     type: "problem",
     docs: {
       description:
-        "Disallow guard `if` branches without `else` that return or throw the exact same expression as the immediately following fallthrough statement.",
+        "Disallow pure guard `if` branches without `else` that return or throw the exact same expression as the immediately following fallthrough statement.",
     },
     schema: [
       {
@@ -409,7 +506,10 @@ export const noRedundantGuardRule = {
     if (!isRuleFile(context)) return {};
     return {
       BlockStatement(node) {
-        checkIdenticalGuardFallthrough(node, context);
+        checkIdenticalGuardFallthrough(node.body, context);
+      },
+      SwitchCase(node) {
+        checkIdenticalGuardFallthrough(node.consequent, context);
       },
     };
   },

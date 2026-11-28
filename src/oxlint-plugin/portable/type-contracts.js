@@ -440,7 +440,7 @@ export const validTypePredicateRule = {
     type: "problem",
     docs: {
       description:
-        "Enforce sound, non-redundant type predicates: disallow predicates that restate the parameter type, restate inferable nullish callback checks, conflate root discriminators with facet narrowing, or narrow broad inputs (`unknown`, `any`, `object`, `Record`) without validating every required field.",
+        "Enforce sound, non-redundant type predicates: disallow predicates that restate the parameter type, restate inferable nullish callback checks, conflate root discriminators with facet narrowing, or narrow broad inputs (`unknown`, `any`, `object`, `Record`) without reading every required field of multi-field target contracts.",
     },
     schema: SCOPE_SCHEMA,
   },

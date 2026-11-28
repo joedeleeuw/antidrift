@@ -21,12 +21,46 @@ const TEST_PATH_RE =
   /(?:^|\/)(?:__tests__|__mocks__|tests?|e2e|integration|smoke|fixtures?|examples?|benchmarks?)\/|(?:^|\/)smoke-[^/]+\.[cm]?[jt]sx?$|\.(?:test|spec|e2e|stories|bench)\.[cm]?[jt]sx?$/iu;
 const TS_FILE_RE = /\.[cm]?tsx?$/u;
 
+const ARG_HANDLERS = {
+  "--corpus": (options, next) => {
+    options.corpusPath = resolve(next);
+  },
+  "--root": (options, next) => {
+    options.cloneRoots.push(resolve(next));
+  },
+  "--repo": (options, next) => {
+    const splitAt = next.indexOf(":");
+    const role = splitAt > 0 ? next.slice(0, splitAt) : "local";
+    const dir = resolve(splitAt > 0 ? next.slice(splitAt + 1) : next);
+    options.extraRepos.push({ name: basename(dir), role, dir });
+  },
+  "--mode": (options, next) => {
+    if (next === "ast" || next === "typed") options.mode = next;
+  },
+  "--presets": (options, next) => {
+    if (next === "core" || next === "all") options.presets = next;
+  },
+  "--rules": (options, next) => {
+    options.ruleFilter = new Set(next.split(",").filter(Boolean));
+  },
+  "--filter": (options, next) => {
+    options.repoFilter = new Set(next.split(",").filter(Boolean));
+  },
+  "--samples": (options, next) => {
+    options.samples = Number.parseInt(next, 10) || 0;
+  },
+  "--max-files": (options, next) => {
+    options.maxFilesPerRepo = Number.parseInt(next, 10) || 0;
+  },
+};
+
 function parseArgs(argv) {
   const options = {
     corpusPath: null,
     cloneRoots: [],
     extraRepos: [],
     mode: "ast",
+    presets: "core",
     ruleFilter: null,
     repoFilter: null,
     samples: 5,
@@ -35,36 +69,17 @@ function parseArgs(argv) {
   };
   for (let idx = 0; idx < argv.length; idx += 1) {
     const flag = argv[idx];
-    const next = argv[idx + 1];
-    if (flag === "--corpus" && next) {
-      options.corpusPath = resolve(next);
-      idx += 1;
-    } else if (flag === "--root" && next) {
-      options.cloneRoots.push(resolve(next));
-      idx += 1;
-    } else if (flag === "--repo" && next) {
-      const splitAt = next.indexOf(":");
-      const role = splitAt > 0 ? next.slice(0, splitAt) : "local";
-      const dir = resolve(splitAt > 0 ? next.slice(splitAt + 1) : next);
-      options.extraRepos.push({ name: basename(dir), role, dir });
-      idx += 1;
-    } else if (flag === "--mode" && (next === "ast" || next === "typed")) {
-      options.mode = next;
-      idx += 1;
-    } else if (flag === "--rules" && next) {
-      options.ruleFilter = new Set(next.split(",").filter(Boolean));
-      idx += 1;
-    } else if (flag === "--filter" && next) {
-      options.repoFilter = new Set(next.split(",").filter(Boolean));
-      idx += 1;
-    } else if (flag === "--samples" && next) {
-      options.samples = Number.parseInt(next, 10) || 0;
-      idx += 1;
-    } else if (flag === "--max-files" && next) {
-      options.maxFilesPerRepo = Number.parseInt(next, 10) || 0;
-      idx += 1;
-    } else if (flag === "--include-tests") {
+    if (flag === "--include-tests") {
       options.includeTests = true;
+      continue;
+    }
+    const handler = Object.hasOwn(ARG_HANDLERS, flag)
+      ? ARG_HANDLERS[flag]
+      : null;
+    const next = argv[idx + 1];
+    if (handler && next) {
+      handler(options, next);
+      idx += 1;
     }
   }
   return options;
@@ -203,7 +218,7 @@ function createTypedEslint(repoDir, options) {
       createEslintConfig({
         files: ["**/*.{ts,tsx,mts,cts}"],
         typedOnly: !options.ruleFilter,
-        presets: options.ruleFilter ? ["all"] : [],
+        presets: options.ruleFilter || options.presets === "all" ? ["all"] : [],
         rules: selectedRuleOverrides(options.ruleFilter),
       }),
     ],
@@ -294,10 +309,15 @@ async function scanRepoTyped(target, relFiles, options, stats) {
   return true;
 }
 
+function describeScope(options) {
+  if (options.ruleFilter) return `filtered (${options.ruleFilter.size} rules)`;
+  return options.presets === "all" ? "all (68 rules)" : "core (54 rules)";
+}
+
 function formatReport(stats, options) {
   const roles = [...stats.filesByRole.keys()].toSorted();
   const lines = [
-    `Mode: ${options.mode} | Qualified repos: ${stats.qualified.length} | Incomplete: ${stats.incomplete.length}`,
+    `Mode: ${options.mode} | Scope: ${describeScope(options)} | Qualified repos: ${stats.qualified.length} | Incomplete: ${stats.incomplete.length}`,
   ];
   for (const role of roles) {
     lines.push(`  role=${role} files=${stats.filesByRole.get(role) ?? 0}`);
@@ -356,7 +376,8 @@ async function main() {
       JSON.stringify(
         createOxlintConfig({
           pluginSpecifier: resolve(REPO_ROOT, "src/oxlint-plugin/index.js"),
-          presets: options.ruleFilter ? ["all"] : [],
+          presets:
+            options.ruleFilter || options.presets === "all" ? ["all"] : [],
           rules: selectedRuleOverrides(options.ruleFilter),
         }),
         null,

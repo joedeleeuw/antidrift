@@ -9,7 +9,7 @@ export interface AntidriftRuleModule {
   };
   create(
     context: unknown
-  ): Readonly<Record<string, (...args: never[]) => void>>;
+  ): Readonly<Record<string, (...args: unknown[]) => void>>;
 }
 
 export declare const rules: Readonly<Record<string, AntidriftRuleModule>>;
