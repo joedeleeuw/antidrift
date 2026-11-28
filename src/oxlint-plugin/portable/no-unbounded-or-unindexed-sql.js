@@ -158,7 +158,7 @@ function inspectSqlNode(node, context, allowIndexed) {
     });
   }
 
-  if (AGGREGATE_ONLY_RE.test(cleaned)) return;
+  if (AGGREGATE_ONLY_RE.test(cleaned) && !GROUP_BY_RE.test(outer)) return;
   const hasLimit = LIMIT_CLAUSE_RE.test(outer);
   const binding = bindingForQueryExpr(
     unwrapAwaitedExpression(node),

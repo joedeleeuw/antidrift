@@ -17,10 +17,8 @@ import {
   runtimeValidatorLiteralList,
 } from "./no-redeclared-owned-union.js";
 import {
-  canonicalPropTypeText,
   classifyFileOriginPriority,
   getProgramIndex,
-  unwrapOwnedCarrierType,
 } from "../shared/program-index.js";
 import {
   checkOmitTypeFork,
@@ -28,13 +26,13 @@ import {
   checkUnexportedWorkspaceUnionFork,
   checkWidenedEntityIdSchemaFields,
   extractOmitClause,
+  hasExactSamePropertyTypes,
 } from "./schema-fork-checks.js";
 import {
   checkIndexedAccessProvenance,
   checkOptionalNeverProperty,
   checkTypeReferenceProvenance,
 } from "./type-provenance-checks.js";
-import { getResolvedType, getTypeServices } from "../shared/type-services.js";
 import { packageOwner } from "./package-owner.js";
 import {
   isRuleFile,
@@ -239,28 +237,6 @@ function redundantOwnerStem(typeName, fieldNames) {
     )
     ? stem
     : null;
-}
-
-function hasExactSamePropertyTypes(declaration, owner, fieldNames, sourceCode) {
-  const services = getTypeServices(sourceCode);
-  if (!services || !(owner.propTypes instanceof Map)) return true;
-  const typeNode =
-    declaration.type === "VariableDeclarator"
-      ? declaration.init
-      : (declaration.typeNode ?? declaration.id);
-  const candType = unwrapOwnedCarrierType(
-    getResolvedType(typeNode, sourceCode),
-    services.checker
-  );
-  if (!candType) return false;
-  return fieldNames.every((propName) => {
-    const ownerText = owner.propTypes.get(propName);
-    if (!ownerText) return false;
-    const candSym = services.checker.getPropertyOfType(candType, propName);
-    const candProp = candSym && services.checker.getTypeOfSymbol?.(candSym);
-    const candText = canonicalPropTypeText(candProp, services.checker);
-    return Boolean(candText && candText === ownerText);
-  });
 }
 
 function extractNodeModulesPackageName(fileName) {

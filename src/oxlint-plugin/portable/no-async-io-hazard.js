@@ -125,6 +125,32 @@ function isPromiseChainTarget(left, right, sourceCode) {
   return sourceCode.getText(cur).replaceAll(/\s+/gu, "") === leftText;
 }
 
+function isDirectResolveCall(node, resolveBinding, sourceCode) {
+  const expr = unwrapExpression(node);
+  return (
+    expr?.type === "CallExpression" &&
+    expr.callee?.type === "Identifier" &&
+    findVariable(sourceCode, expr.callee) === resolveBinding
+  );
+}
+
+function executorSettlesSynchronously(executor, resolveBinding, sourceCode) {
+  const body = executor.body;
+  if (!body) return false;
+  if (body.type !== "BlockStatement") {
+    return isDirectResolveCall(body, resolveBinding, sourceCode);
+  }
+  return body.body.some((stmt) => {
+    if (stmt.type === "ExpressionStatement") {
+      return isDirectResolveCall(stmt.expression, resolveBinding, sourceCode);
+    }
+    if (stmt.type === "ReturnStatement") {
+      return isDirectResolveCall(stmt.argument, resolveBinding, sourceCode);
+    }
+    return false;
+  });
+}
+
 function isRejectlessPromiseExpr(expr, sourceCode) {
   let node = unwrapExpression(expr);
   if (node?.type === "Identifier") {
@@ -146,6 +172,17 @@ function isRejectlessPromiseExpr(expr, sourceCode) {
       ref.isRead()
     );
   if (hasRejectRead) return false;
+  const resolveParam = executor.params[0];
+  const resolveBinding =
+    resolveParam?.type === "Identifier"
+      ? findVariable(sourceCode, resolveParam)
+      : null;
+  if (
+    resolveBinding &&
+    executorSettlesSynchronously(executor, resolveBinding, sourceCode)
+  ) {
+    return false;
+  }
   const text = sourceCode.getText(executor.body);
   return !/\b(?:setTimeout|requestAnimationFrame|queueMicrotask)\b/u.test(text);
 }
@@ -211,6 +248,52 @@ function isExemptSequentialLoop(loopNode, sourceCode) {
   );
 }
 
+function enclosingTransactionBinding(loopNode, sourceCode) {
+  const enclosingFn = nearestFunction(loopNode);
+  if (!enclosingFn || enclosingFn.params[0]?.type !== "Identifier") return null;
+  const call = enclosingFn.parent;
+  if (
+    call?.type !== "CallExpression" ||
+    unwrapExpression(call.arguments[0]) !== enclosingFn ||
+    !TX_REGISTRAR_RE.test(staticPropertyName(call.callee))
+  ) {
+    return null;
+  }
+  return findVariable(sourceCode, enclosingFn.params[0]);
+}
+
+function hasLoopCarriedDependency(loopNode, ioAwait, sourceCode) {
+  const bodyRange = loopNode.body?.range;
+  if (!bodyRange) return false;
+  const carriedBindings = new Set();
+  findDescendant(
+    loopNode.body,
+    (cand) => {
+      if (
+        cand.type === "AssignmentExpression" &&
+        cand.left?.type === "Identifier"
+      ) {
+        const binding = findVariable(sourceCode, cand.left);
+        const defRange = binding?.defs?.[0]?.name?.range;
+        if (
+          binding &&
+          (!defRange ||
+            defRange[0] < bodyRange[0] ||
+            defRange[1] > bodyRange[1])
+        ) {
+          carriedBindings.add(binding);
+        }
+      }
+      return false;
+    },
+    (cand) => !isFunctionLike(cand)
+  );
+  for (const binding of carriedBindings) {
+    if (referencesBinding(ioAwait, binding, sourceCode)) return true;
+  }
+  return false;
+}
+
 function checkAwaitInIoLoop(loopNode, context) {
   if (loopNode.type === "ForOfStatement" && loopNode.await) return;
   const sourceCode = context.sourceCode;
@@ -221,6 +304,9 @@ function checkAwaitInIoLoop(loopNode, context) {
     (cand) => !isFunctionLike(cand)
   );
   if (!ioAwait) return;
+  const txBinding = enclosingTransactionBinding(loopNode, sourceCode);
+  if (txBinding && referencesBinding(ioAwait, txBinding, sourceCode)) return;
+  if (hasLoopCarriedDependency(loopNode, ioAwait, sourceCode)) return;
   context.report({
     node: ioAwait,
     message:

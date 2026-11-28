@@ -1,7 +1,9 @@
 import { basename } from "node:path";
 import {
+  canonicalPropTypeText,
   classifyFileOriginPriority,
   getProgramIndex,
+  unwrapOwnedCarrierType,
 } from "../shared/program-index.js";
 import { ruleFilename } from "../shared/rule-scope.js";
 import { resolveSchemaBuilderCall } from "../shared/runtime-schema-libraries.js";
@@ -11,6 +13,8 @@ import {
   unwrapExpression,
 } from "../shared/scope.js";
 import {
+  getResolvedType,
+  getTypeServices,
   resolvedDeclarationFiles,
   resolvedPropertyShape,
 } from "../shared/type-services.js";
@@ -74,6 +78,33 @@ function rarestFieldBucket(fieldNames, ownersByFieldName) {
   return best ?? [];
 }
 
+export function hasExactSamePropertyTypes(
+  declaration,
+  owner,
+  fieldNames,
+  sourceCode
+) {
+  const services = getTypeServices(sourceCode);
+  if (!services || !(owner.propTypes instanceof Map)) return true;
+  const typeNode =
+    declaration.type === "VariableDeclarator"
+      ? declaration.init
+      : (declaration.typeNode ?? declaration.id);
+  const candType = unwrapOwnedCarrierType(
+    getResolvedType(typeNode, sourceCode),
+    services.checker
+  );
+  if (!candType) return false;
+  return fieldNames.every((propName) => {
+    const ownerText = owner.propTypes.get(propName);
+    if (!ownerText) return false;
+    const candSym = services.checker.getPropertyOfType(candType, propName);
+    const candProp = candSym && services.checker.getTypeOfSymbol?.(candSym);
+    const candText = canonicalPropTypeText(candProp, services.checker);
+    return Boolean(candText && candText === ownerText);
+  });
+}
+
 export function checkSubsetOrWidenedOwner(context, declaration, fieldNames) {
   const index = getProgramIndex(context.sourceCode);
   if (!index?.ownersByFieldName || fieldNames.length < 2) return false;
@@ -85,7 +116,13 @@ export function checkSubsetOrWidenedOwner(context, declaration, fieldNames) {
       candidate.fileName === filename ||
       candidate.origin === "node_modules" ||
       candidate.fields.length <= fieldNames.length ||
-      !fieldNames.every((field) => candidate.fieldSet.has(field))
+      !fieldNames.every((field) => candidate.fieldSet.has(field)) ||
+      !hasExactSamePropertyTypes(
+        declaration,
+        candidate,
+        fieldNames,
+        context.sourceCode
+      )
     ) {
       return false;
     }

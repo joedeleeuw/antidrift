@@ -69,6 +69,24 @@ export async function jsFilterAfterLimit(db: { query: (sql: string) => Promise<A
   return rows.filter((row) => row.active);
 }
 
+export async function groupedCountSlice(db: { query: (sql: string) => Promise<Array<{ count: number; user_id: string }>> }) {
+  const rows = await db.query("SELECT COUNT(*), user_id FROM events GROUP BY user_id");
+  return rows.slice(0, 20);
+}
+
+export function hangingPromiseAll(emitter: { once: (ev: string, fn: () => void) => void }) {
+  return Promise.all([
+    new Promise<void>((resolve) => {
+      emitter.once("done", resolve);
+    }),
+  ]);
+}
+
+export const badQueryOptions = {
+  queryKey: ["items", Date.now()],
+  gcTime: 0,
+};
+
 const payloadSchema = z.object({ id: z.string() });
 export function conflatedParse(raw: string) {
   try {
@@ -119,6 +137,7 @@ export async function unthreadedAbortFetch(url: string, signal: AbortSignal) {
 const astGoodSource = `
 import { createHash, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { useMemo } from "react";
 import type { DevToolsProps } from "jotai-devtools";
 import { z } from "zod";
 
@@ -167,6 +186,64 @@ export async function threadedAbortFetch(url: string, signal: AbortSignal) {
   const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
   return fetch(url, { method: "GET", signal: requestSignal });
 }
+
+export function distinctWhitespace({
+  preserveDoubleSpace,
+}: {
+  preserveDoubleSpace: boolean;
+}) {
+  if (preserveDoubleSpace) {
+    return "a  b";
+  }
+  return "a b";
+}
+
+export function useLoadedEmpty(query: { isLoading: boolean; data: string[] }) {
+  const fallback = useMemo(() => query.data, [query.data]);
+  if (!query.isLoading && fallback.length === 0) {
+    return [];
+  }
+  return fallback;
+}
+
+export function settledPromiseAll() {
+  return Promise.all([
+    new Promise<number>((resolve) => resolve(42)),
+    Promise.resolve(7),
+  ]);
+}
+
+export async function txSequentialLoop(
+  db: { transaction: (fn: (tx: { query: (sql: string, args: unknown[]) => Promise<void> }) => Promise<void>) => Promise<void> },
+  ids: string[]
+) {
+  await db.transaction(async (tx) => {
+    for (const id of ids) {
+      await tx.query("INSERT INTO items VALUES ($1)", [id]);
+    }
+  });
+}
+
+export async function dependentPaginationLoop(startUrl: string) {
+  let nextUrl: string | null = startUrl;
+  const pages: Response[] = [];
+  while (nextUrl) {
+    const resp = await fetch(nextUrl, { signal: AbortSignal.timeout(5000) });
+    pages.push(resp);
+    nextUrl = resp.headers.get("next");
+  }
+  return pages;
+}
+
+export async function scalarCount(db: { query: (sql: string) => Promise<Array<{ count: number }>> }) {
+  const rows = await db.query("SELECT COUNT(*) FROM events");
+  return rows.slice(0, 1);
+}
+
+export const goodQueryOptions = {
+  queryKey: ["items", "stable"],
+  staleTime: 0,
+};
 `;
 
 const typedSchemaOwnerSource = `
@@ -223,6 +300,17 @@ export interface FakeD1Database {
 export function identityBox<T>(payload: T): T {
   return payload;
 }
+
+export function useToggle(): [boolean, () => void] {
+  return [false, () => {}];
+}
+
+export async function readJson<T>(_url: URL): Promise<T> {
+  return {} as T;
+}
+
+type PrivateWorkflowState = "open" | "closed" | "archived";
+export const privateWorkflowSample: PrivateWorkflowState = "open";
 `;
 
 const typedAlgebraicBadSource = `
@@ -261,6 +349,33 @@ export async function unboundedInboundHandler(request: Request) {
   return request.json();
 }
 
+export async function fakeCapForAwaitLoop(request: Request) {
+  const chunks: Uint8Array[] = [];
+  if (!request.body) return chunks;
+  for await (const chunk of request.body) {
+    if (chunk.length < 1) break;
+    chunks.push(chunk);
+  }
+  return chunks;
+}
+
+export async function fakeCapInboundLoop(request: Request) {
+  const chunks: Uint8Array[] = [];
+  const reader = request.body?.getReader();
+  if (!reader) return chunks;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value.length < 1) break;
+      chunks.push(value);
+    }
+    return chunks;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 export function EnvelopePropLeaf({
   envelope,
   hookBag,
@@ -282,6 +397,8 @@ import {
   type FakeD1Database,
   type RichDomainEntity,
   projectIdSchema,
+  readJson,
+  useToggle,
   useTranslation,
 } from "./owners";
 
@@ -298,6 +415,49 @@ export async function readValidatedD1(db: FakeD1Database) {
 export async function outboundFetchJson(endpoint: string) {
   const response = await fetch(endpoint);
   return itemRowSchema.parse(await response.json());
+}
+
+export const unknownPayloadPromise = readJson<unknown>(
+  new URL("https://example.com")
+);
+
+async function emptyList<T>(): Promise<T[]> {
+  return [];
+}
+export const emptyItems = emptyList<{ id: string }>();
+
+export interface IncompatibleSubsetTypes {
+  id: number;
+  title: boolean;
+  subtitle: number;
+  status: number;
+}
+
+export async function realCapInboundLoop(request: Request) {
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  const reader = request.body?.getReader();
+  if (!reader) return chunks;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > 1024) throw new Error("too large");
+      chunks.push(value);
+    }
+    return chunks;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+export function ToggleLeaf({
+  toggle,
+}: {
+  toggle: ReturnType<typeof useToggle>;
+}) {
+  return <button onClick={toggle[1]}>{String(toggle[0])}</button>;
 }
 
 export function NarrowedTitleLeaf({
@@ -321,6 +481,7 @@ const expectedAstBadRules = [
   "antidrift/no-branch-tree",
   "antidrift/no-query-envelope-leak",
   "antidrift/no-pass-through-parameters",
+  "antidrift/require-query-key-factory",
   "antidrift/require-query-signal",
   "antidrift/no-static-devtools-import",
 ];
@@ -457,14 +618,19 @@ function writeTypedAlgebraicFiles(projectDir, repoRoot) {
   );
   const badFile = join(projectDir, "typed-suite/bad.tsx");
   const goodFile = join(projectDir, "typed-suite/good.tsx");
+  const privateUnionFile = join(projectDir, "typed-suite/z-private-union.ts");
   writeFileSync(badFile, typedAlgebraicBadSource, "utf8");
   writeFileSync(goodFile, typedAlgebraicGoodSource, "utf8");
-  return { badFile, goodFile };
+  writeFileSync(
+    privateUnionFile,
+    `type LocalWorkflowState = "open" | "closed" | "archived";\nexport const localWorkflowSample: LocalWorkflowState = "closed";\n`,
+    "utf8"
+  );
+  return { badFile, goodFile, privateUnionFile };
 }
 
-async function runTypedAlgebraicChecks(projectDir, repoRoot) {
-  const { badFile, goodFile } = writeTypedAlgebraicFiles(projectDir, repoRoot);
-  const eslint = new ESLint({
+function createTypedSmokeEslint(projectDir) {
+  return new ESLint({
     cwd: projectDir,
     overrideConfigFile: true,
     overrideConfig: [
@@ -488,6 +654,14 @@ async function runTypedAlgebraicChecks(projectDir, repoRoot) {
       }),
     ],
   });
+}
+
+async function runTypedAlgebraicChecks(projectDir, repoRoot) {
+  const { badFile, goodFile, privateUnionFile } = writeTypedAlgebraicFiles(
+    projectDir,
+    repoRoot
+  );
+  const eslint = createTypedSmokeEslint(projectDir);
 
   const [goodReport] = await eslint.lintFiles([goodFile]);
   assert.equal(
@@ -504,6 +678,46 @@ async function runTypedAlgebraicChecks(projectDir, repoRoot) {
     assert.ok(
       badRuleIds.has(expected),
       `Expected typed ESLint to report ${expected} on algebraic bad.tsx, got: ${JSON.stringify(badReport.messages)}`
+    );
+  }
+  const boundedReadHits = badReport.messages.filter(
+    (diag) => diag.ruleId === "antidrift/require-bounded-body-read"
+  );
+  assert.ok(
+    boundedReadHits.length >= 3,
+    `Expected require-bounded-body-read on request.json(), fakeCapForAwaitLoop, and fakeCapInboundLoop, got: ${JSON.stringify(boundedReadHits)}`
+  );
+
+  const [privateUnionReport] = await eslint.lintFiles([privateUnionFile]);
+  assert.ok(
+    privateUnionReport.messages.some(
+      (diag) =>
+        diag.ruleId === "antidrift/no-structural-type-fork" &&
+        diag.message.includes("duplicates the 3-member union")
+    ),
+    `Expected loaded-file duplicate private union diagnostic, got: ${JSON.stringify(privateUnionReport.messages)}`
+  );
+}
+
+function assertAstBadDiagnostics(badDiags) {
+  const badCodes = new Set(badDiags.map((diag) => diag.code));
+  for (const expected of expectedAstBadRules) {
+    const slug = expected.split("/")[1];
+    assert.ok(
+      badCodes.has(`antidrift(${slug})`) || badCodes.has(expected),
+      `Expected Oxlint to report ${expected} on algebraic ast-bad.tsx, got: ${JSON.stringify(badDiags)}`
+    );
+  }
+  const badMessages = badDiags.map((diag) => diag.message ?? "");
+  for (const needle of [
+    "gcTime: 0",
+    "non-deterministic",
+    "truncated with `.slice(...)`",
+    "`reject` callback is never used",
+  ]) {
+    assert.ok(
+      badMessages.some((message) => message.includes(needle)),
+      `Expected AST smoke diagnostic containing ${JSON.stringify(needle)}, got: ${JSON.stringify(badMessages)}`
     );
   }
 }
@@ -540,15 +754,9 @@ export async function runAlgebraicRulesSmoke({
     0,
     `Expected 0 Oxlint diagnostics on algebraic ast-good.tsx, got: ${JSON.stringify(goodDiags)}`
   );
-  const badDiags = runOxlintJson(oxlintBin, oxlintConfigFile, [astBadFile]);
-  const badCodes = new Set(badDiags.map((diag) => diag.code));
-  for (const expected of expectedAstBadRules) {
-    const slug = expected.split("/")[1];
-    assert.ok(
-      badCodes.has(`antidrift(${slug})`) || badCodes.has(expected),
-      `Expected Oxlint to report ${expected} on algebraic ast-bad.tsx, got: ${JSON.stringify(badDiags)}`
-    );
-  }
+  assertAstBadDiagnostics(
+    runOxlintJson(oxlintBin, oxlintConfigFile, [astBadFile])
+  );
 
   assertLayerDirectionAndConfine(projectDir, oxlintBin, repoRoot);
   await runTypedAlgebraicChecks(projectDir, repoRoot);

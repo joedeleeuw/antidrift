@@ -468,7 +468,11 @@ const NON_DETERMINISTIC_MEMBERS = new Set([
 function isNonDeterministicKeyExpr(node, depth = 0) {
   const expr = unwrapExpression(node);
   if (!expr || depth > 4) return false;
-  if (expr.type === "NewExpression" && expr.callee?.name === "Date") {
+  if (
+    expr.type === "NewExpression" &&
+    expr.callee?.name === "Date" &&
+    (expr.arguments?.length ?? 0) === 0
+  ) {
     return true;
   }
   if (expr.type === "CallExpression") {
@@ -499,7 +503,8 @@ function isNonDeterministicKeyExpr(node, depth = 0) {
 }
 
 function checkQueryKeyHygieneProperty(node, context) {
-  const keyName = getPropertyName(node);
+  if (node.computed) return;
+  const keyName = getPropertyName(node.key);
   if (keyName === "gcTime" || keyName === "cacheTime") {
     const optionExpr = unwrapExpression(node.value);
     if (optionExpr?.type === "Literal" && optionExpr.value === 0) {

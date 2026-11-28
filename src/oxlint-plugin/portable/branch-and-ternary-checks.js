@@ -394,18 +394,52 @@ function singleExitStatement(stmt) {
   return null;
 }
 
+const AST_META_KEYS = new Set([
+  "parent",
+  "loc",
+  "range",
+  "start",
+  "end",
+  "raw",
+  "extra",
+]);
+
+function sameAstNode(left, right) {
+  if (left === right) return true;
+  if (
+    !left ||
+    !right ||
+    typeof left !== "object" ||
+    typeof right !== "object"
+  ) {
+    return false;
+  }
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return (
+      Array.isArray(left) &&
+      Array.isArray(right) &&
+      left.length === right.length &&
+      left.every((entry, idx) => sameAstNode(entry, right[idx]))
+    );
+  }
+  if (left.type !== right.type) return false;
+  const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
+  for (const key of keys) {
+    if (AST_META_KEYS.has(key)) continue;
+    if (!sameAstNode(left[key], right[key])) return false;
+  }
+  return true;
+}
+
 function checkIdenticalGuardFallthrough(blockNode, context) {
   const statements = blockNode.body ?? [];
-  const sourceCode = context.sourceCode;
   for (let idx = 0; idx < statements.length - 1; idx += 1) {
     const stmt = statements[idx];
     if (stmt.type !== "IfStatement" || stmt.alternate !== null) continue;
     const branchExit = singleExitStatement(stmt.consequent);
     const nextExit = singleExitStatement(statements[idx + 1]);
     if (!branchExit || !nextExit || branchExit.type !== nextExit.type) continue;
-    const leftText = sourceCode.getText(branchExit).replaceAll(/\s+/gu, " ");
-    const rightText = sourceCode.getText(nextExit).replaceAll(/\s+/gu, " ");
-    if (leftText === rightText) {
+    if (sameAstNode(branchExit.argument, nextExit.argument)) {
       context.report({
         node: stmt,
         message:

@@ -17,6 +17,7 @@ import {
   isRawDeserializeCall,
   resolveTauriIpcMethod,
 } from "./boundary-decode-checks.js";
+import { containsTypeParamName } from "./generic-erasure-checks.js";
 
 const THROWING_SCHEMA_DECODE = new Set([
   "parse",
@@ -63,8 +64,7 @@ const PURE_ALLOCATOR_NAMES = new Set([
 ]);
 const BOUNDARY_DECLARATION_RE =
   /\/node_modules\/(?:@powersync\/|@cloudflare\/|@tauri-apps\/|electron|pg|postgres|mysql2|better-sqlite3|@libsql\/|sqlite|axios|ky|got|ofetch|undici|node-fetch|@supabase\/|@trpc\/)|\/(?:d1|sqlite|powersync|database|db|http|ipc|rpc|transport|client)/iu;
-const BOUNDARY_RETURN_RE =
-  /\b(?:Promise|AsyncIterable|QueryResult|D1Result|RowList|Response)\b/u;
+const BOUNDARY_RETURN_RE = /\b(?:QueryResult|D1Result|RowList|Response)\b/u;
 const INGRESS_SCHEMA_NAME_RE =
   /(?:Request|Body|Input|Command|Descriptor|Payload|Params|Args|Ingress)Schema$/u;
 const OBJECT_POLICY_CHAIN_RE =
@@ -127,16 +127,6 @@ function isAstBoundaryGenericCall(node, sourceCode) {
   if (!RAW_SQL_GENERIC_METHODS.has(method)) return false;
   const receiverText = sourceCode.getText(callee.object);
   return SQL_RECEIVER_CHAIN_RE.test(receiverText);
-}
-
-function containsTypeParamName(ts, node, paramName) {
-  if (!node || typeof node !== "object") return false;
-  if (ts.isIdentifier(node) && node.text === paramName) return true;
-  let found = false;
-  node.forEachChild?.((child) => {
-    if (!found && containsTypeParamName(ts, child, paramName)) found = true;
-  });
-  return found;
 }
 
 function isBoundarySignature(decl, paramName) {

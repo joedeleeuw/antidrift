@@ -31,13 +31,67 @@ export function createEmptyFileSnapshot(fileName, origin, astOnly) {
   };
 }
 
-function isExported(ts, node) {
+export function isExported(ts, node) {
   const modifiers = ts.canHaveModifiers?.(node)
     ? ts.getModifiers?.(node)
-    : node.modifiers;
+    : node?.modifiers;
   return Boolean(
     modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword)
   );
+}
+
+function sortInlineObjectFields(rawText) {
+  return rawText.replaceAll(/\{([^{}]+)\}/gu, (_match, body) => {
+    const parts = body
+      .split(";")
+      .map((part) => part.trim())
+      .filter(Boolean);
+    if (parts.length < 2 || !parts.every((part) => part.includes(":"))) {
+      return `{ ${parts.join("; ")} }`;
+    }
+    return `{ ${parts.toSorted().join("; ")} }`;
+  });
+}
+
+export function normalizeTypeText(rawText) {
+  if (typeof rawText !== "string") return null;
+  const trimmed = rawText.replaceAll(/\s+/gu, " ").trim();
+  if (
+    !trimmed ||
+    trimmed === "any" ||
+    trimmed === "unknown" ||
+    trimmed === "never"
+  ) {
+    return null;
+  }
+  const normalizedObjects = sortInlineObjectFields(trimmed);
+  if (!normalizedObjects.includes("|") || normalizedObjects.includes("{")) {
+    return normalizedObjects;
+  }
+  const unionParts = normalizedObjects
+    .split("|")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  return unionParts.length >= 2
+    ? [...new Set(unionParts)].toSorted().join(" | ")
+    : normalizedObjects;
+}
+
+export function extractAstMemberTypeText(member, sourceText) {
+  const typeNode = member.type;
+  if (typeof typeNode?.pos !== "number" || typeof typeNode?.end !== "number") {
+    return null;
+  }
+  const rawSlice = sourceText
+    .slice(typeNode.pos, typeNode.end)
+    .replace(/^(?:\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*\n)+/u, "")
+    .trim();
+  if (!rawSlice) return null;
+  const withOptional =
+    member.questionToken && !/\bundefined\b/u.test(rawSlice)
+      ? `${rawSlice} | undefined`
+      : rawSlice;
+  return normalizeTypeText(withOptional);
 }
 
 function extractStringLiteralsFromArray(ts, arrayExpression) {
@@ -53,7 +107,7 @@ function extractStringLiteralsFromArray(ts, arrayExpression) {
     : null;
 }
 
-function extractStringLiteralsFromUnion(ts, typeNode) {
+export function extractStringLiteralsFromUnion(ts, typeNode) {
   let unwrapped = typeNode;
   while (ts.isParenthesizedTypeNode(unwrapped)) {
     unwrapped = unwrapped.type;
@@ -90,7 +144,7 @@ function unwrapValueExpression(ts, expr) {
   return cur;
 }
 
-function extractArrayLiteralsFromInit(ts, rawInit) {
+export function extractArrayLiteralsFromInit(ts, rawInit) {
   const init = unwrapValueExpression(ts, rawInit);
   if (!init) return null;
   if (ts.isAsExpression(init)) {
@@ -221,28 +275,37 @@ function extractTableCatalogEntries(ts, rawInit) {
   return tables;
 }
 
-function extractInterfaceOrLiteralFields(ts, members) {
+function extractInterfaceOrLiteralShape(ts, members, sourceText) {
   if (!Array.isArray(members) || members.length < 2 || members.length > 40) {
     return null;
   }
-  const fields = [];
+  const propTypes = new Map();
+  let allTyped = Boolean(sourceText);
   for (const member of members) {
     if (!ts.isPropertySignature(member)) return null;
     const key = member.name?.text;
-    if (typeof key !== "string" || key.startsWith("__")) return null;
-    fields.push(key);
+    if (typeof key !== "string" || key.startsWith("__") || propTypes.has(key)) {
+      return null;
+    }
+    const typeText = allTyped
+      ? extractAstMemberTypeText(member, sourceText)
+      : null;
+    if (!typeText) allTyped = false;
+    propTypes.set(key, typeText);
   }
-  const unique = [...new Set(fields)].toSorted();
-  return unique.length >= 2 ? unique : null;
+  const fields = [...propTypes.keys()].toSorted();
+  return fields.length >= 2
+    ? { fields, propTypes: allTyped ? propTypes : null }
+    : null;
 }
 
-function pushExportedOwner(snapshot, ownerMeta, fields) {
+function pushExportedOwner(snapshot, ownerMeta, fields, propTypes = null) {
   snapshot.exportedOwners.push({
     ...ownerMeta,
     fields,
     fieldSet: new Set(fields),
     fieldKey: fields.join(","),
-    propTypes: null,
+    propTypes,
   });
 }
 
@@ -340,20 +403,48 @@ function indexTypeAliasDeclaration(statement, exported, context) {
     });
     return;
   }
-  const fields = ts.isTypeLiteralNode(statement.type)
-    ? extractInterfaceOrLiteralFields(ts, statement.type.members)
+  const shape = ts.isTypeLiteralNode(statement.type)
+    ? extractInterfaceOrLiteralShape(
+        ts,
+        statement.type.members,
+        context.sourceText
+      )
     : null;
-  if (fields) {
+  if (shape) {
     pushExportedOwner(
       snapshot,
       { name, fileName, origin: "package", priority: packagePriority },
-      fields
+      shape.fields,
+      shape.propTypes
+    );
+  }
+}
+
+function indexInterfaceDeclaration(statement, context) {
+  const { ts, fileName, packagePriority, snapshot } = context;
+  snapshot.declaredNames.add(statement.name.text);
+  const shape = extractInterfaceOrLiteralShape(
+    ts,
+    statement.members,
+    context.sourceText
+  );
+  if (shape) {
+    pushExportedOwner(
+      snapshot,
+      {
+        name: statement.name.text,
+        fileName,
+        origin: "package",
+        priority: packagePriority,
+      },
+      shape.fields,
+      shape.propTypes
     );
   }
 }
 
 function indexStatement(statement, context) {
-  const { ts, fileName, packagePriority, snapshot } = context;
+  const { ts, snapshot } = context;
   if (ts.isExportDeclaration(statement)) {
     for (const element of statement.exportClause?.elements ?? []) {
       if (element.name?.text) {
@@ -394,20 +485,7 @@ function indexStatement(statement, context) {
   }
 
   if (ts.isInterfaceDeclaration(statement) && statement.name) {
-    snapshot.declaredNames.add(statement.name.text);
-    const fields = extractInterfaceOrLiteralFields(ts, statement.members);
-    if (fields) {
-      pushExportedOwner(
-        snapshot,
-        {
-          name: statement.name.text,
-          fileName,
-          origin: "package",
-          priority: packagePriority,
-        },
-        fields
-      );
-    }
+    indexInterfaceDeclaration(statement, context);
     return;
   }
 
@@ -441,6 +519,7 @@ export function buildUnloadedPackageSnapshot(fileName, text, packagePriority) {
   const context = {
     ts,
     fileName,
+    sourceText: text,
     packagePriority,
     snapshot,
   };

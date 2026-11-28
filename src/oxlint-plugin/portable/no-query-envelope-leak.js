@@ -10,10 +10,11 @@ import {
   unwrapExpression,
 } from "../shared/scope.js";
 import {
+  getResolvedType,
+  getTypeServices,
   isBroadResolvedType,
   resolvedPropertyShape,
 } from "../shared/type-services.js";
-import { findDescendant } from "./ast.js";
 import { lifecycleKeys } from "./query-provenance.js";
 
 const SCOPE_SCHEMA = [
@@ -115,44 +116,60 @@ function checkReturnedExpr(returned, context, convexDirectValueHooks) {
   }
 }
 
-const NON_ENVELOPE_UTILITY_HOOK_RE =
-  /^use(?:Translation|Theme|Router|Navigate|Pathname|SearchParams|Params|Form|Id|Ref|State|Reducer|Memo|Callback|Context|WindowDimensions|ColorScheme|Colors|SafeAreaInsets)$/u;
+const AST_QUERY_HOOK_RETURN_RE =
+  /^use(?:[A-Z]\w*)?(?:Query|Queries|Mutation|SWR|Subscription|Paginated|Infinite|Loader|Data)$/u;
 
-function isHookReturnTypeNode(typeNode) {
-  if (!typeNode || typeNode.type !== "TSTypeReference") return false;
-  const refName =
-    typeNode.typeName?.type === "Identifier" ? typeNode.typeName.name : "";
-  if (ENVELOPE_TYPE_NAME_RE.test(refName)) return true;
-  if (refName !== "ReturnType") return false;
+function isExplicitEnvelopeTypeRef(typeNode) {
+  return (
+    typeNode?.type === "TSTypeReference" &&
+    typeNode.typeName?.type === "Identifier" &&
+    ENVELOPE_TYPE_NAME_RE.test(typeNode.typeName.name)
+  );
+}
+
+function hookReturnTypeQueryName(typeNode) {
+  if (
+    typeNode?.type !== "TSTypeReference" ||
+    typeNode.typeName?.type !== "Identifier" ||
+    typeNode.typeName.name !== "ReturnType"
+  ) {
+    return null;
+  }
   const inner = typeNode.typeArguments?.params?.[0];
-  if (inner?.type !== "TSTypeQuery") return false;
+  if (inner?.type !== "TSTypeQuery") return null;
   const exprName =
     inner.exprName?.type === "Identifier"
       ? inner.exprName.name
       : (inner.exprName?.right?.name ?? "");
-  return (
-    HOOK_NAME.test(exprName) && !NON_ENVELOPE_UTILITY_HOOK_RE.test(exprName)
-  );
+  return HOOK_NAME.test(exprName) ? exprName : null;
 }
 
 function isEnvelopePropType(typeNode, sourceCode, localAliases) {
   if (!typeNode) return false;
-  if (isHookReturnTypeNode(typeNode)) return true;
-  if (
+  if (isExplicitEnvelopeTypeRef(typeNode)) return true;
+  const aliasTarget =
     typeNode.type === "TSTypeReference" &&
     typeNode.typeName?.type === "Identifier"
-  ) {
-    const alias = localAliases.get(typeNode.typeName.name);
-    if (alias && isHookReturnTypeNode(alias)) return true;
+      ? localAliases.get(typeNode.typeName.name)
+      : null;
+  if (aliasTarget && isExplicitEnvelopeTypeRef(aliasTarget)) return true;
+  const hookQueryName =
+    hookReturnTypeQueryName(typeNode) ??
+    (aliasTarget ? hookReturnTypeQueryName(aliasTarget) : null);
+  if (getTypeServices(sourceCode)) {
+    const resolved = getResolvedType(typeNode, sourceCode);
+    if (resolved && !isBroadResolvedType(typeNode, sourceCode)) {
+      const shape = resolvedPropertyShape(typeNode, sourceCode);
+      return Boolean(
+        shape &&
+        shape.all.length >= 2 &&
+        isEnvelopePropertyList(shape.all) &&
+        (hookQueryName ||
+          (shape.all.length >= 3 && shape.all.includes("error")))
+      );
+    }
   }
-  const shape = resolvedPropertyShape(typeNode, sourceCode);
-  return Boolean(
-    shape &&
-    shape.all.length >= 3 &&
-    !isBroadResolvedType(typeNode, sourceCode) &&
-    isEnvelopePropertyList(shape.all) &&
-    shape.all.includes("error")
-  );
+  return Boolean(hookQueryName && AST_QUERY_HOOK_RETURN_RE.test(hookQueryName));
 }
 
 function collectComponentPropMembers(firstParam, localAliases) {
@@ -195,22 +212,73 @@ function isEmptyCollectionLiteral(expression) {
   );
 }
 
-function testChecksLoadingState(testNode) {
+function isLoadingFlagExpr(node) {
+  const expr = unwrapExpression(node);
+  if (!expr) return false;
+  if (expr.type === "Identifier" && LOADING_KEY_RE.test(expr.name)) {
+    return true;
+  }
   return (
-    findDescendant(testNode, (candidate) => {
-      if (
-        candidate.type === "Identifier" &&
-        LOADING_KEY_RE.test(candidate.name)
-      ) {
-        return true;
-      }
-      return (
-        candidate.type === "MemberExpression" &&
-        !candidate.computed &&
-        LOADING_KEY_RE.test(staticPropertyName(candidate))
-      );
-    }) !== null
+    expr.type === "MemberExpression" &&
+    !expr.computed &&
+    LOADING_KEY_RE.test(staticPropertyName(expr))
   );
+}
+
+function isStatusExpr(node) {
+  const expr = unwrapExpression(node);
+  if (!expr) return false;
+  if (expr.type === "Identifier" && expr.name === "status") return true;
+  return (
+    expr.type === "MemberExpression" &&
+    !expr.computed &&
+    staticPropertyName(expr) === "status"
+  );
+}
+
+function isLoadingStatusLiteral(node) {
+  const expr = unwrapExpression(node);
+  return (
+    expr?.type === "Literal" &&
+    (expr.value === "loading" || expr.value === "pending")
+  );
+}
+
+function isBooleanLiteral(node, expected) {
+  const expr = unwrapExpression(node);
+  return expr?.type === "Literal" && expr.value === expected;
+}
+
+function testChecksLoadingState(testNode) {
+  const expr = unwrapExpression(testNode);
+  if (!expr) return false;
+  if (isLoadingFlagExpr(expr)) return true;
+  if (expr.type === "UnaryExpression" && expr.operator === "!") return false;
+  if (
+    expr.type === "LogicalExpression" &&
+    (expr.operator === "||" || expr.operator === "&&")
+  ) {
+    return (
+      testChecksLoadingState(expr.left) || testChecksLoadingState(expr.right)
+    );
+  }
+  if (expr.type === "BinaryExpression") {
+    if (expr.operator === "===" || expr.operator === "==") {
+      return (
+        (isLoadingFlagExpr(expr.left) && isBooleanLiteral(expr.right, true)) ||
+        (isLoadingFlagExpr(expr.right) && isBooleanLiteral(expr.left, true)) ||
+        (isStatusExpr(expr.left) && isLoadingStatusLiteral(expr.right)) ||
+        (isStatusExpr(expr.right) && isLoadingStatusLiteral(expr.left))
+      );
+    }
+    if (expr.operator === "!==" || expr.operator === "!=") {
+      return (
+        (isLoadingFlagExpr(expr.left) && isBooleanLiteral(expr.right, false)) ||
+        (isLoadingFlagExpr(expr.right) && isBooleanLiteral(expr.left, false))
+      );
+    }
+  }
+  return false;
 }
 
 function singleReturnFromBranch(branch) {

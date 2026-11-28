@@ -10,6 +10,11 @@ import {
 import {
   contentSignature,
   createEmptyFileSnapshot,
+  extractArrayLiteralsFromInit,
+  extractAstMemberTypeText,
+  extractStringLiteralsFromUnion,
+  isExported,
+  normalizeTypeText,
   resolveWorkspaceRoot,
   scalarIdFieldKeys,
   syncUnloadedWorkspacePackages,
@@ -60,43 +65,6 @@ function classifySourceFileOrigin(program, sourceFile) {
   }
   if (fileName.includes("/packages/")) return "package";
   return "workspace";
-}
-
-function sortInlineObjectFields(rawText) {
-  return rawText.replaceAll(/\{([^{}]+)\}/gu, (_match, body) => {
-    const parts = body
-      .split(";")
-      .map((part) => part.trim())
-      .filter(Boolean);
-    if (parts.length < 2 || !parts.every((part) => part.includes(":"))) {
-      return `{ ${parts.join("; ")} }`;
-    }
-    return `{ ${parts.toSorted().join("; ")} }`;
-  });
-}
-
-function normalizeTypeText(rawText) {
-  if (typeof rawText !== "string") return null;
-  const trimmed = rawText.replaceAll(/\s+/gu, " ").trim();
-  if (
-    !trimmed ||
-    trimmed === "any" ||
-    trimmed === "unknown" ||
-    trimmed === "never"
-  ) {
-    return null;
-  }
-  const normalizedObjects = sortInlineObjectFields(trimmed);
-  if (!normalizedObjects.includes("|") || normalizedObjects.includes("{")) {
-    return normalizedObjects;
-  }
-  const unionParts = normalizedObjects
-    .split("|")
-    .map((part) => part.trim())
-    .filter(Boolean);
-  return unionParts.length >= 2
-    ? [...new Set(unionParts)].toSorted().join(" | ")
-    : normalizedObjects;
 }
 
 export function canonicalPropTypeText(propType, checker) {
@@ -355,23 +323,6 @@ function recordExportedSymbol(expSymbol, fileName, origin, checker, snapshot) {
   });
 }
 
-function extractAstMemberTypeText(member, sourceText) {
-  const typeNode = member.type;
-  if (typeof typeNode?.pos !== "number" || typeof typeNode?.end !== "number") {
-    return null;
-  }
-  const rawSlice = sourceText
-    .slice(typeNode.pos, typeNode.end)
-    .replace(/^(?:\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*\n)+/u, "")
-    .trim();
-  if (!rawSlice) return null;
-  const withOptional =
-    member.questionToken && !/\bundefined\b/u.test(rawSlice)
-      ? `${rawSlice} | undefined`
-      : rawSlice;
-  return normalizeTypeText(withOptional);
-}
-
 function isEligibleAstShapeStatement(statement, members) {
   if (
     typeof statement?.name?.text !== "string" ||
@@ -581,30 +532,68 @@ function recordEffectSignal(snapshot, tsNode, ts) {
   }
 }
 
+function pushUnexportedUnion(snapshot, name, literals) {
+  if (!literals || literals.length < 3) return;
+  snapshot.unexportedUnions.push({
+    name,
+    fileName: snapshot.fileName,
+    unionKey: literals.join("|"),
+  });
+}
+
+function recordInlineEnumUnionCall(tsNode, snapshot, ts) {
+  const callee = tsNode.expression;
+  if (
+    !ts.isPropertyAccessExpression(callee) ||
+    (callee.name.text !== "enum" && callee.name.text !== "picklist")
+  ) {
+    return;
+  }
+  const arg = tsNode.arguments[0];
+  if (!ts.isArrayLiteralExpression(arg) || arg.elements.length < 3) return;
+  const literals = [];
+  for (const element of arg.elements) {
+    if (!ts.isStringLiteral(element)) return;
+    literals.push(element.text);
+  }
+  pushUnexportedUnion(
+    snapshot,
+    tsNode.parent?.name?.text ?? "inline",
+    sortedUniqueUnionLiterals(literals)
+  );
+}
+
 function recordUnexportedUnionNode(tsNode, snapshot, ts) {
   if (!ts || !tsNode) return;
-  if (ts.isCallExpression(tsNode) && tsNode.arguments?.length > 0) {
-    const callee = tsNode.expression;
-    if (
-      ts.isPropertyAccessExpression(callee) &&
-      (callee.name.text === "enum" || callee.name.text === "picklist")
-    ) {
-      const arg = tsNode.arguments[0];
-      if (!ts.isArrayLiteralExpression(arg) || arg.elements.length < 3) return;
-      const literals = [];
-      for (const element of arg.elements) {
-        if (!ts.isStringLiteral(element)) return;
-        literals.push(element.text);
-      }
-      const unique = sortedUniqueUnionLiterals(literals);
-      if (unique && unique.length >= 3) {
-        snapshot.unexportedUnions.push({
-          name: tsNode.parent?.name?.text ?? "inline",
-          fileName: snapshot.fileName,
-          unionKey: unique.join("|"),
-        });
-      }
-    }
+  if (ts.isTypeAliasDeclaration(tsNode) && !isExported(ts, tsNode)) {
+    pushUnexportedUnion(
+      snapshot,
+      tsNode.name.text,
+      extractStringLiteralsFromUnion(ts, tsNode.type)
+    );
+    return;
+  }
+  if (
+    ts.isVariableDeclaration(tsNode) &&
+    ts.isIdentifier(tsNode.name) &&
+    tsNode.initializer &&
+    tsNode.parent?.parent &&
+    ts.isVariableStatement(tsNode.parent.parent) &&
+    !isExported(ts, tsNode.parent.parent)
+  ) {
+    pushUnexportedUnion(
+      snapshot,
+      tsNode.name.text,
+      extractArrayLiteralsFromInit(ts, tsNode.initializer)
+    );
+    return;
+  }
+  if (
+    ts.isCallExpression(tsNode) &&
+    tsNode.arguments?.length > 0 &&
+    !ts.isVariableDeclaration(tsNode.parent)
+  ) {
+    recordInlineEnumUnionCall(tsNode, snapshot, ts);
   }
 }
 

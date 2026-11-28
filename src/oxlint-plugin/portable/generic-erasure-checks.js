@@ -51,6 +51,27 @@ function calleeSimpleName(callee) {
   return "";
 }
 
+export function containsTypeParamName(ts, node, paramName) {
+  if (!node || typeof node !== "object") return false;
+  if (ts.isIdentifier(node) && node.text === paramName) return true;
+  let found = false;
+  node.forEachChild?.((child) => {
+    if (!found && containsTypeParamName(ts, child, paramName)) found = true;
+  });
+  return found;
+}
+
+function isConcreteStructuralArgument(arg, sourceCode, checker) {
+  if (!arg || arg.type === "SpreadElement") return false;
+  const argType = getResolvedType(arg, sourceCode);
+  return Boolean(
+    argType &&
+    !isBroadResolvedType(arg, sourceCode) &&
+    (argType.flags & (1 | 2)) === 0 &&
+    checker.getPropertiesOfType(argType).length > 0
+  );
+}
+
 export function checkGenericErasureCall(node, context) {
   const typeArgs = node.typeArguments ?? node.typeParameters;
   if (!typeArgs?.params?.length) return;
@@ -63,18 +84,34 @@ export function checkGenericErasureCall(node, context) {
   const tsCall = services.nodeMap.get(node);
   const sig = tsCall && services.checker.getResolvedSignature(tsCall);
   const decl = sig?.declaration;
-  const typeParam = decl?.typeParameters?.[0];
-  if (!typeParam) return;
-  const hasConcreteArgument = node.arguments.some((arg) => {
-    const argType = getResolvedType(arg, context.sourceCode);
-    return (
-      argType &&
-      !isBroadResolvedType(arg, context.sourceCode) &&
-      (argType.flags & (1 | 2)) === 0 &&
-      services.checker.getPropertiesOfType(argType).length > 0
-    );
-  });
-  if (!hasConcreteArgument) return;
+  const typeParamName = decl?.typeParameters?.[0]?.name?.text;
+  if (!typeParamName) return;
+  const signatureParameters = decl.parameters ?? [];
+  let hasConcreteInferenceArgument = false;
+  for (let idx = 0; idx < signatureParameters.length; idx += 1) {
+    const signatureParameter = signatureParameters[idx];
+    if (
+      !containsTypeParamName(
+        services.ts,
+        signatureParameter.type,
+        typeParamName
+      )
+    ) {
+      continue;
+    }
+    const matchingArgs = signatureParameter.dotDotDotToken
+      ? node.arguments.slice(idx)
+      : [node.arguments[idx]];
+    if (
+      matchingArgs.some((arg) =>
+        isConcreteStructuralArgument(arg, context.sourceCode, services.checker)
+      )
+    ) {
+      hasConcreteInferenceArgument = true;
+      break;
+    }
+  }
+  if (!hasConcreteInferenceArgument) return;
   context.report({
     node: firstArg,
     message: `Explicit broad type argument \`${context.sourceCode.getText(firstArg)}\` erases the concrete type inferred from '${name}(...)' arguments; omit it or pass the owning type.`,

@@ -86,33 +86,100 @@ function isServerRequestContext(expr, sourceCode) {
   return false;
 }
 
+function referencesAnyName(rootNode, names) {
+  return (
+    findDescendant(
+      rootNode,
+      (cand) => cand.type === "Identifier" && names.has(cand.name),
+      (cand) => !isFunctionLike(cand)
+    ) !== null
+  );
+}
+
+function collectAccumulatedCounterNames(bodyNode) {
+  const names = new Set();
+  findDescendant(
+    bodyNode,
+    (cand) => {
+      if (
+        cand.type === "AssignmentExpression" &&
+        cand.left?.type === "Identifier"
+      ) {
+        if (cand.operator === "+=") {
+          names.add(cand.left.name);
+        } else if (
+          cand.operator === "=" &&
+          cand.right?.type === "BinaryExpression" &&
+          cand.right.operator === "+" &&
+          referencesAnyName(cand.right, new Set([cand.left.name]))
+        ) {
+          names.add(cand.left.name);
+        }
+      }
+      return false;
+    },
+    (cand) => !isFunctionLike(cand)
+  );
+  return names;
+}
+
+function isUpperBoundComparison(node, accumulatedNames) {
+  if (node.type !== "BinaryExpression") return false;
+  if (node.operator === ">" || node.operator === ">=") {
+    return referencesAnyName(node.left, accumulatedNames);
+  }
+  if (node.operator === "<" || node.operator === "<=") {
+    return referencesAnyName(node.right, accumulatedNames);
+  }
+  return false;
+}
+
+function isLowerBoundLoopCondition(node, accumulatedNames) {
+  if (node.type !== "BinaryExpression") return false;
+  if (node.operator === "<" || node.operator === "<=") {
+    return referencesAnyName(node.left, accumulatedNames);
+  }
+  if (node.operator === ">" || node.operator === ">=") {
+    return referencesAnyName(node.right, accumulatedNames);
+  }
+  return false;
+}
+
 function hasByteCapInLoop(loopNode) {
   const body = loopNode.body;
   if (!body) return false;
+  const accumulatedNames = collectAccumulatedCounterNames(body);
+  if (accumulatedNames.size === 0) return false;
+  if (
+    loopNode.test &&
+    findDescendant(
+      loopNode.test,
+      (node) => isLowerBoundLoopCondition(node, accumulatedNames),
+      (cand) => !isFunctionLike(cand)
+    ) !== null
+  ) {
+    return true;
+  }
   return (
     findDescendant(
       body,
       (candidate) => {
         if (candidate.type !== "IfStatement") return false;
-        const test = candidate.test;
-        const hasCompare =
+        const hasUpperCap =
           findDescendant(
-            test,
-            (node) =>
-              node.type === "BinaryExpression" &&
-              (node.operator === ">" ||
-                node.operator === ">=" ||
-                node.operator === "<" ||
-                node.operator === "<=")
+            candidate.test,
+            (node) => isUpperBoundComparison(node, accumulatedNames),
+            (cand) => !isFunctionLike(cand)
           ) !== null;
-        if (!hasCompare) return false;
+        if (!hasUpperCap) return false;
         return (
           findDescendant(
             candidate.consequent,
             (node) =>
               node.type === "ThrowStatement" ||
               node.type === "ReturnStatement" ||
-              node.type === "BreakStatement"
+              node.type === "BreakStatement",
+            (cand) => !isFunctionLike(cand)
           ) !== null
         );
       },
@@ -196,6 +263,79 @@ function isStreamConsumerCall(node, consumers) {
   );
 }
 
+function isRequestStreamReader(expression, sourceCode) {
+  const expr = unwrapExpression(expression);
+  if (!expr) return false;
+  if (expr.type === "Identifier") {
+    const defInit = unwrapExpression(
+      findVariable(sourceCode, expr)?.defs?.[0]?.node?.init
+    );
+    if (
+      defInit?.type === "CallExpression" &&
+      staticPropertyName(defInit.callee) === "getReader" &&
+      defInit.callee?.type === "MemberExpression" &&
+      isRequestLikeStream(defInit.callee.object, sourceCode)
+    ) {
+      return true;
+    }
+  }
+  const typeTexts = resolvedTypeTexts(expr, sourceCode);
+  return Boolean(
+    typeTexts?.some((text) =>
+      /^ReadableStream(?:Default|BYOB)?Reader\b/u.test(text)
+    )
+  );
+}
+
+function whileReadsRequestStream(loopNode, sourceCode) {
+  return (
+    findDescendant(
+      loopNode.body,
+      (cand) => {
+        if (cand.type !== "AwaitExpression") return false;
+        const call = unwrapExpression(cand.argument);
+        return (
+          call?.type === "CallExpression" &&
+          staticPropertyName(call.callee) === "read" &&
+          call.callee?.type === "MemberExpression" &&
+          isRequestStreamReader(call.callee.object, sourceCode)
+        );
+      },
+      (cand) => !isFunctionLike(cand)
+    ) !== null
+  );
+}
+
+function checkCallExpression(node, streamConsumers, sourceCode, context) {
+  if (
+    isStreamConsumerCall(node, streamConsumers) &&
+    node.arguments.length >= 1 &&
+    isRequestLikeStream(node.arguments[0], sourceCode)
+  ) {
+    context.report({
+      node,
+      message:
+        "Unbounded `stream/consumers` read on inbound request stream risks OOM DoS; use a bounded body reader with a strict byte cap (413 Payload Too Large).",
+    });
+    return;
+  }
+  const callee = unwrapExpression(node.callee);
+  if (
+    callee?.type !== "MemberExpression" ||
+    callee.computed ||
+    node.arguments.length !== 0 ||
+    !BODY_READ_METHODS.has(callee.property?.name)
+  ) {
+    return;
+  }
+  const receiver = unwrapAwaitedExpression(callee.object);
+  if (!isInboundRequestReceiver(receiver, sourceCode)) return;
+  context.report({
+    node,
+    message: `Unbounded inbound request read \`.${callee.property.name}()\` has no byte limit; read through a shared bounded body reader that rejects oversized payloads (413).`,
+  });
+}
+
 export default {
   meta: {
     type: "problem",
@@ -215,33 +355,7 @@ export default {
         collectStreamConsumers(node, streamConsumers);
       },
       CallExpression(node) {
-        if (
-          isStreamConsumerCall(node, streamConsumers) &&
-          node.arguments.length >= 1 &&
-          isRequestLikeStream(node.arguments[0], sourceCode)
-        ) {
-          context.report({
-            node,
-            message:
-              "Unbounded `stream/consumers` read on inbound request stream risks OOM DoS; use a bounded body reader with a strict byte cap (413 Payload Too Large).",
-          });
-          return;
-        }
-        const callee = unwrapExpression(node.callee);
-        if (
-          callee?.type !== "MemberExpression" ||
-          callee.computed ||
-          node.arguments.length !== 0 ||
-          !BODY_READ_METHODS.has(callee.property?.name)
-        ) {
-          return;
-        }
-        const receiver = unwrapAwaitedExpression(callee.object);
-        if (!isInboundRequestReceiver(receiver, sourceCode)) return;
-        context.report({
-          node,
-          message: `Unbounded inbound request read \`.${callee.property.name}()\` has no byte limit; read through a shared bounded body reader that rejects oversized payloads (413).`,
-        });
+        checkCallExpression(node, streamConsumers, sourceCode, context);
       },
       ForOfStatement(node) {
         if (!node.await) return;
@@ -251,6 +365,16 @@ export default {
             node,
             message:
               "Async stream loop accumulates request chunks without an in-loop byte cap; enforce a maximum byte limit and reject oversized payloads.",
+          });
+        }
+      },
+      WhileStatement(node) {
+        if (!whileReadsRequestStream(node, sourceCode)) return;
+        if (loopAccumulatesChunks(node) && !hasByteCapInLoop(node)) {
+          context.report({
+            node,
+            message:
+              "Stream reader loop accumulates request chunks without an in-loop byte cap; enforce a maximum byte limit and reject oversized payloads.",
           });
         }
       },
