@@ -288,13 +288,8 @@ async function scanRepoTyped(target, relFiles, options, stats) {
   const fileReports = await batches.reduce(
     (chain, batch) =>
       chain.then(async (accumulated) => {
-        try {
-          const batchReports = await eslint.lintFiles(batch);
-          return [...accumulated, ...batchReports];
-        } catch (cause) {
-          if (cause instanceof Error) return accumulated;
-          throw cause;
-        }
+        const batchReports = await eslint.lintFiles(batch);
+        return [...accumulated, ...batchReports];
       }),
     Promise.resolve([])
   );

@@ -116,15 +116,10 @@ function resolveAliasSymbol(symbol, checker) {
   ) {
     return named;
   }
-  try {
-    const resolved = checker.getAliasedSymbol(named);
-    return resolved && resolved !== named && resolved.name !== "unknown"
-      ? namedSymbol(resolved)
-      : null;
-  } catch (cause) {
-    if (cause instanceof Error) return null;
-    throw cause;
-  }
+  const resolved = checker.getAliasedSymbol(named);
+  return resolved && resolved !== named && resolved.name !== "unknown"
+    ? namedSymbol(resolved)
+    : null;
 }
 
 function isImportSyntaxDeclaration(declaration) {

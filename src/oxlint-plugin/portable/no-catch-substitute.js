@@ -3,6 +3,7 @@ import {
   blockAlwaysThrows,
   callsAddIssue,
   referencesBinding,
+  statementCanExitNormally,
   statementExitsNormally,
 } from "../shared/control-flow.js";
 import {
@@ -11,6 +12,7 @@ import {
   scopeProperties,
 } from "../shared/rule-scope.js";
 import {
+  constInitializer,
   isFunctionLike,
   isNullishNode,
   isTestFile,
@@ -52,6 +54,24 @@ const LOGGER_FN_RE = /^(?:log|warn|debug|trace)[A-Z]/u;
 
 const DISPOSAL_PREFIX_RE =
   /^(?:abort|cancel|clear|close|destroy|dispose|end|kill|release|rm|rmdir|stop|terminate|unlisten|unlink|unsubscribe)(?:$|[A-Z_])/u;
+
+const NON_NARROWING_HELPERS = new Set([
+  "Boolean",
+  "Number",
+  "Object",
+  "String",
+]);
+const COMPARISON_OPS = new Set([
+  "===",
+  "!==",
+  "==",
+  "!=",
+  "<",
+  "<=",
+  ">",
+  ">=",
+]);
+const NEGATED_EQUALITY_OPS = new Set(["!==", "!="]);
 
 function isInsideFinally(node) {
   for (let current = node; current?.parent; current = current.parent) {
@@ -149,34 +169,225 @@ function isPureLogThenReturnConstant(
   return !referencesBinding(last.argument, bindingNames, ownerNode, sourceCode);
 }
 
-function derivedErrorNames(statements, bindingNames, ownerNode, sourceCode) {
-  const derived = new Set(bindingNames);
+function collectErrorTracking(statements, bindingNames, ownerNode, sourceCode) {
+  const allErrorNames = new Set(bindingNames);
+  const derivedProps = new Set();
   for (const statement of statements) {
     if (statement.type !== "VariableDeclaration") continue;
     for (const declarator of statement.declarations) {
       if (
-        declarator.init &&
-        referencesBinding(declarator.init, bindingNames, ownerNode, sourceCode)
+        !declarator.init ||
+        !referencesBinding(declarator.init, bindingNames, ownerNode, sourceCode)
       ) {
-        for (const ident of patternIdentifiers(declarator.id)) {
-          derived.add(ident.name);
-        }
+        continue;
+      }
+      const init = unwrapExpression(declarator.init);
+      const isPlainAlias =
+        init?.type === "Identifier" && bindingNames.has(init.name);
+      for (const ident of patternIdentifiers(declarator.id)) {
+        allErrorNames.add(ident.name);
+        if (!isPlainAlias) derivedProps.add(ident.name);
       }
     }
   }
-  return derived;
+  return { allErrorNames, derivedProps };
 }
 
-function isNegatedGuard(testNode) {
-  const unwrapped = unwrapExpression(testNode);
-  if (!unwrapped) return false;
-  if (unwrapped.type === "UnaryExpression" && unwrapped.operator === "!") {
-    return true;
+function isSpecificInstanceofRight(rightNode) {
+  const target = unwrapExpression(rightNode);
+  if (target?.type === "Identifier") return target.name !== "Error";
+  if (target?.type === "MemberExpression" && !target.computed) {
+    return staticPropertyName(target) !== "Error";
+  }
+  return false;
+}
+
+function isStructuredErrorPropertyRead(node, tracking, sourceCode) {
+  const target = unwrapExpression(node);
+  if (!target) return false;
+  if (target.type === "MemberExpression") {
+    return referencesBinding(
+      target.object,
+      tracking.allErrorNames,
+      null,
+      sourceCode
+    );
+  }
+  if (target.type === "CallExpression") {
+    const callee = unwrapExpression(target.callee);
+    if (
+      callee?.type === "Identifier" &&
+      NON_NARROWING_HELPERS.has(callee.name)
+    ) {
+      return false;
+    }
+    return target.arguments.some((argument) =>
+      referencesBinding(argument, tracking.allErrorNames, null, sourceCode)
+    );
+  }
+  return target.type === "Identifier" && tracking.derivedProps.has(target.name);
+}
+
+function isPredicateCallOnError(callNode, tracking, sourceCode) {
+  const callee = unwrapExpression(callNode.callee);
+  if (callee?.type === "Identifier" && NON_NARROWING_HELPERS.has(callee.name)) {
+    return false;
+  }
+  if (
+    callee?.type === "MemberExpression" &&
+    !callee.computed &&
+    callee.object?.type === "Identifier" &&
+    callee.object.name === "Array" &&
+    staticPropertyName(callee) === "isArray"
+  ) {
+    return false;
+  }
+  return callNode.arguments.some((argument) =>
+    referencesBinding(argument, tracking.allErrorNames, null, sourceCode)
+  );
+}
+
+function isSpecificComparison(binaryNode, tracking, sourceCode) {
+  if (!COMPARISON_OPS.has(binaryNode.operator)) return false;
+  const left = unwrapExpression(binaryNode.left);
+  const right = unwrapExpression(binaryNode.right);
+  if (
+    (left?.type === "UnaryExpression" && left.operator === "typeof") ||
+    (right?.type === "UnaryExpression" && right.operator === "typeof")
+  ) {
+    return false;
   }
   return (
-    unwrapped.type === "BinaryExpression" &&
-    (unwrapped.operator === "!==" || unwrapped.operator === "!=")
+    isStructuredErrorPropertyRead(left, tracking, sourceCode) ||
+    isStructuredErrorPropertyRead(right, tracking, sourceCode)
   );
+}
+
+function isAbortSignalCheck(node) {
+  const target = unwrapExpression(node);
+  if (target?.type !== "MemberExpression" || target.computed) return false;
+  if (staticPropertyName(target) !== "aborted") return false;
+  const receiver = unwrapExpression(target.object);
+  const receiverName =
+    receiver?.type === "Identifier"
+      ? receiver.name
+      : staticPropertyName(receiver);
+  return /(?:signal|abort|controller|lifecycle)$/iu.test(receiverName);
+}
+
+function isSpecificErrorNarrowing(node, tracking, sourceCode, depth = 0) {
+  if (depth > 4) return false;
+  const target = unwrapExpression(node);
+  if (!target) return false;
+  if (isAbortSignalCheck(target)) return true;
+  if (target.type === "LogicalExpression") {
+    if (target.operator === "&&") {
+      return (
+        isSpecificErrorNarrowing(
+          target.left,
+          tracking,
+          sourceCode,
+          depth + 1
+        ) ||
+        isSpecificErrorNarrowing(target.right, tracking, sourceCode, depth + 1)
+      );
+    }
+    if (target.operator === "||") {
+      return (
+        isSpecificErrorNarrowing(
+          target.left,
+          tracking,
+          sourceCode,
+          depth + 1
+        ) &&
+        isSpecificErrorNarrowing(target.right, tracking, sourceCode, depth + 1)
+      );
+    }
+  }
+  if (target.type === "BinaryExpression") {
+    if (target.operator === "instanceof") {
+      return (
+        referencesBinding(
+          target.left,
+          tracking.allErrorNames,
+          null,
+          sourceCode
+        ) && isSpecificInstanceofRight(target.right)
+      );
+    }
+    return isSpecificComparison(target, tracking, sourceCode);
+  }
+  if (target.type === "CallExpression") {
+    return isPredicateCallOnError(target, tracking, sourceCode);
+  }
+  if (target.type === "Identifier") {
+    const init = constInitializer(sourceCode, target);
+    return init
+      ? isSpecificErrorNarrowing(init, tracking, sourceCode, depth + 1)
+      : false;
+  }
+  return false;
+}
+
+function isNegatedSpecificNarrowing(node, tracking, sourceCode, depth = 0) {
+  if (depth > 4) return false;
+  const target = unwrapExpression(node);
+  if (!target) return false;
+  if (target.type === "UnaryExpression" && target.operator === "!") {
+    return isSpecificErrorNarrowing(
+      target.argument,
+      tracking,
+      sourceCode,
+      depth + 1
+    );
+  }
+  if (
+    target.type === "BinaryExpression" &&
+    NEGATED_EQUALITY_OPS.has(target.operator)
+  ) {
+    return isSpecificComparison(target, tracking, sourceCode);
+  }
+  if (target.type === "LogicalExpression") {
+    if (target.operator === "&&") {
+      return (
+        isNegatedSpecificNarrowing(
+          target.left,
+          tracking,
+          sourceCode,
+          depth + 1
+        ) &&
+        isNegatedSpecificNarrowing(
+          target.right,
+          tracking,
+          sourceCode,
+          depth + 1
+        )
+      );
+    }
+    if (target.operator === "||") {
+      return (
+        isNegatedSpecificNarrowing(
+          target.left,
+          tracking,
+          sourceCode,
+          depth + 1
+        ) ||
+        isNegatedSpecificNarrowing(
+          target.right,
+          tracking,
+          sourceCode,
+          depth + 1
+        )
+      );
+    }
+  }
+  if (target.type === "Identifier") {
+    const init = constInitializer(sourceCode, target);
+    return init
+      ? isNegatedSpecificNarrowing(init, tracking, sourceCode, depth + 1)
+      : false;
+  }
+  return false;
 }
 
 function tailSubstitutesReturn(statements) {
@@ -185,36 +396,144 @@ function tailSubstitutesReturn(statements) {
   );
 }
 
-function extractNarrowedFallthrough(statements, allErrorNames, sourceCode) {
+function statementsOfBranch(branch) {
+  if (!branch) return [];
+  return branch.type === "BlockStatement" ? branch.body : [branch];
+}
+
+function collectIfBranches(ifStatement) {
+  const branches = [];
+  let current = ifStatement;
+  while (current?.type === "IfStatement") {
+    branches.push({
+      node: current,
+      test: current.test,
+      consequent: current.consequent,
+    });
+    current = current.alternate;
+  }
+  return { branches, finalAlternate: current };
+}
+
+function directStatementsExitNormally(statements) {
+  return statements.some(
+    (statement) =>
+      statement.type !== "IfStatement" && statementCanExitNormally(statement)
+  );
+}
+
+function inspectConsequentExit(branch, tracking, sourceCode, context) {
+  const consequentStatements = statementsOfBranch(branch.consequent);
+  if (
+    !directStatementsExitNormally(consequentStatements) &&
+    consequentStatements.some((stmt) => stmt.type === "IfStatement")
+  ) {
+    return inspectNarrowingStructure(
+      consequentStatements,
+      tracking,
+      sourceCode,
+      context
+    );
+  }
+  if (
+    referencesBinding(
+      branch.consequent,
+      tracking.allErrorNames,
+      null,
+      sourceCode
+    )
+  ) {
+    return false;
+  }
+  context.report({ node: branch.node, messageId: "nonSpecificNarrowing" });
+  return true;
+}
+
+function inspectIfChain(ifStatement, tracking, sourceCode, context) {
+  const { branches, finalAlternate } = collectIfBranches(ifStatement);
+  let narrowedByThrowGuard = false;
+  for (const branch of branches) {
+    if (alwaysThrows(branch.consequent)) {
+      if (isNegatedSpecificNarrowing(branch.test, tracking, sourceCode)) {
+        narrowedByThrowGuard = true;
+      }
+      continue;
+    }
+    if (
+      isNegatedSpecificNarrowing(branch.test, tracking, sourceCode) &&
+      statementExitsNormally(branch.consequent) &&
+      referencesBinding(
+        branch.consequent,
+        tracking.allErrorNames,
+        null,
+        sourceCode
+      )
+    ) {
+      narrowedByThrowGuard = true;
+      continue;
+    }
+    if (
+      !narrowedByThrowGuard &&
+      statementCanExitNormally(branch.consequent) &&
+      !isSpecificErrorNarrowing(branch.test, tracking, sourceCode) &&
+      inspectConsequentExit(branch, tracking, sourceCode, context)
+    ) {
+      return { reported: true, narrowedByThrowGuard };
+    }
+  }
+  if (finalAlternate && !alwaysThrows(finalAlternate)) {
+    const alternateStatements = statementsOfBranch(finalAlternate);
+    if (
+      !narrowedByThrowGuard &&
+      tailSubstitutesReturn(alternateStatements) &&
+      !referencesBinding(
+        alternateStatements,
+        tracking.allErrorNames,
+        null,
+        sourceCode
+      )
+    ) {
+      context.report({
+        node: alternateStatements[0],
+        messageId: "fallthroughSubstitute",
+      });
+      return { reported: true, narrowedByThrowGuard };
+    }
+  }
+  return { reported: false, narrowedByThrowGuard };
+}
+
+function inspectNarrowingStructure(statements, tracking, sourceCode, context) {
+  let sawIfGuard = false;
+  let lastIfIndex = -1;
+  let narrowedByThrowGuard = false;
+
   for (let index = 0; index < statements.length; index += 1) {
     const statement = statements[index];
     if (statement.type !== "IfStatement") continue;
-    if (!referencesBinding(statement.test, allErrorNames, null, sourceCode)) {
-      continue;
-    }
-    if (alwaysThrows(statement.consequent)) return null;
+    sawIfGuard = true;
+    lastIfIndex = index;
+    const outcome = inspectIfChain(statement, tracking, sourceCode, context);
+    if (outcome.reported) return true;
+    if (outcome.narrowedByThrowGuard) narrowedByThrowGuard = true;
+  }
+
+  if (
+    sawIfGuard &&
+    !narrowedByThrowGuard &&
+    lastIfIndex < statements.length - 1
+  ) {
+    const tail = statements.slice(lastIfIndex + 1);
     if (
-      isNegatedGuard(statement.test) &&
-      statementExitsNormally(statement.consequent) &&
-      referencesBinding(statement.consequent, allErrorNames, null, sourceCode)
+      tailSubstitutesReturn(tail) &&
+      !blockAlwaysThrows(tail) &&
+      !referencesBinding(tail, tracking.allErrorNames, null, sourceCode)
     ) {
-      return null;
-    }
-    if (statement.alternate) {
-      if (alwaysThrows(statement.alternate)) return null;
-      return statement.alternate.type === "BlockStatement"
-        ? statement.alternate.body
-        : [statement.alternate];
-    }
-    if (
-      statementExitsNormally(statement.consequent) &&
-      index < statements.length - 1
-    ) {
-      const tail = statements.slice(index + 1);
-      if (!tail.some((entry) => entry.type === "IfStatement")) return tail;
+      context.report({ node: tail[0], messageId: "fallthroughSubstitute" });
+      return true;
     }
   }
-  return null;
+  return false;
 }
 
 function isVoidOrUndefinedHandler(handler) {
@@ -293,27 +612,13 @@ function inspectCatchClause(node, context) {
     return;
   }
 
-  const allErrorNames = derivedErrorNames(
+  const tracking = collectErrorTracking(
     statements,
     bindingNames,
     node,
     sourceCode
   );
-  const fallthrough = extractNarrowedFallthrough(
-    statements,
-    allErrorNames,
-    sourceCode
-  );
-  if (
-    fallthrough &&
-    tailSubstitutesReturn(fallthrough) &&
-    !blockAlwaysThrows(fallthrough) &&
-    !referencesBinding(fallthrough, allErrorNames, null, sourceCode)
-  ) {
-    context.report({
-      node: fallthrough[0],
-      messageId: "fallthroughSubstitute",
-    });
+  if (inspectNarrowingStructure(statements, tracking, sourceCode, context)) {
     return;
   }
 
@@ -374,6 +679,8 @@ const noCatchSubstituteRule = {
     messages: {
       unreadCatchSubstitute:
         "Catch block ignores the caught error and does not rethrow on every path; narrow for a specific expected failure and rethrow the rest.",
+      nonSpecificNarrowing:
+        "Catch block returns on a broad or unrelated condition instead of narrowing to a specific error class or structured error code.",
       fallthroughSubstitute:
         "Catch block fallthrough substitutes a fixed value or status for unrecognized errors instead of rethrowing.",
       loopLogContinue:

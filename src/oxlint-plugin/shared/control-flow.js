@@ -12,6 +12,20 @@ const NON_REFERENCE_TYPES = new Set([
   "BreakStatement",
   "ContinueStatement",
 ]);
+const LOOP_STATEMENT_TYPES = new Set([
+  "ForStatement",
+  "ForInStatement",
+  "ForOfStatement",
+  "WhileStatement",
+  "DoWhileStatement",
+]);
+
+const TS_EXPRESSION_WRAPPERS = new Set([
+  "TSAsExpression",
+  "TSNonNullExpression",
+  "TSSatisfiesExpression",
+  "TSTypeAssertion",
+]);
 
 function isIdentifierRead(node) {
   const parent = node.parent;
@@ -45,6 +59,9 @@ function isIdentifierRead(node) {
   ) {
     return false;
   }
+  if (TS_EXPRESSION_WRAPPERS.has(parent.type)) {
+    return parent.expression === node;
+  }
   return !parent.type.startsWith("TS");
 }
 
@@ -63,10 +80,60 @@ function collectNodeChildren(node) {
   return children;
 }
 
+function blockCanExitNormally(statements, inLoop, inSwitch) {
+  for (const statement of statements) {
+    if (alwaysThrows(statement)) return false;
+    if (statementCanExitNormally(statement, inLoop, inSwitch)) return true;
+  }
+  return false;
+}
+
+export function statementCanExitNormally(
+  node,
+  inLoop = false,
+  inSwitch = false
+) {
+  if (!node) return false;
+  if (node.type === "ReturnStatement") return true;
+  if (node.type === "ContinueStatement") return !inLoop || Boolean(node.label);
+  if (node.type === "BreakStatement") {
+    return (!inLoop && !inSwitch) || Boolean(node.label);
+  }
+  if (node.type === "BlockStatement") {
+    return blockCanExitNormally(node.body, inLoop, inSwitch);
+  }
+  if (node.type === "IfStatement") {
+    return (
+      statementCanExitNormally(node.consequent, inLoop, inSwitch) ||
+      statementCanExitNormally(node.alternate, inLoop, inSwitch)
+    );
+  }
+  if (node.type === "SwitchStatement") {
+    return node.cases.some((switchCase) =>
+      blockCanExitNormally(switchCase.consequent, inLoop, true)
+    );
+  }
+  if (LOOP_STATEMENT_TYPES.has(node.type)) {
+    return statementCanExitNormally(node.body, true, inSwitch);
+  }
+  if (node.type === "LabeledStatement") {
+    return statementCanExitNormally(node.body, inLoop, inSwitch);
+  }
+  if (node.type === "TryStatement") {
+    if (statementCanExitNormally(node.finalizer, inLoop, inSwitch)) return true;
+    if (alwaysThrows(node.finalizer)) return false;
+    return (
+      statementCanExitNormally(node.block, inLoop, inSwitch) ||
+      statementCanExitNormally(node.handler?.body, inLoop, inSwitch)
+    );
+  }
+  return false;
+}
+
 export function blockAlwaysThrows(statements) {
   for (const statement of statements) {
     if (alwaysThrows(statement)) return true;
-    if (statementExitsNormally(statement)) return false;
+    if (statementCanExitNormally(statement)) return false;
   }
   return false;
 }

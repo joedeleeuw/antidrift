@@ -23,6 +23,33 @@ export function swallowFallthroughCatch(runTask: () => number): number {
   }
 }
 
+export function swallowBroadErrorGuard(runTask: () => string): string | null {
+  try {
+    return runTask();
+  } catch (caughtFailure) {
+    if (caughtFailure instanceof Error) return null;
+    throw caughtFailure;
+  }
+}
+
+export function swallowTruthyErrorGuard(runTask: () => number): number {
+  try {
+    return runTask();
+  } catch (caughtFailure) {
+    if (caughtFailure) return 0;
+    throw caughtFailure;
+  }
+}
+
+export function swallowUnrelatedGuardNoBinding(runTask: () => number): number {
+  try {
+    return runTask();
+  } catch {
+    if (Math.random() > 0.5) return 0;
+    throw new Error("unrelated guard fell through");
+  }
+}
+
 export function swallowLoopLogContinue(
   entries: string[],
   parseEntry: (entry: string) => void
@@ -100,6 +127,41 @@ export function guardedRethrowCatch(runTask: () => number): number {
   }
 }
 
+export function enoentCodeOnlyCatch(runTask: () => string): string | null {
+  try {
+    return runTask();
+  } catch (caughtFailure) {
+    if (
+      typeof caughtFailure === "object" &&
+      caughtFailure !== null &&
+      "code" in caughtFailure &&
+      caughtFailure.code === "ENOENT"
+    ) {
+      return null;
+    }
+    throw caughtFailure;
+  }
+}
+
+export function abortErrorCatch(runTask: () => string): string | null {
+  try {
+    return runTask();
+  } catch (caughtFailure) {
+    if (caughtFailure instanceof Error && caughtFailure.name === "AbortError") {
+      return null;
+    }
+    throw caughtFailure;
+  }
+}
+
+export function wrapAndThrowCatch(runTask: () => string): string {
+  try {
+    return runTask();
+  } catch (caughtFailure) {
+    throw new Error("Task execution failed", { cause: caughtFailure });
+  }
+}
+
 const strictProfileSchema = z.object({ profile: z.string() });
 
 export function strictSafeParseDecode(rawProfile: unknown) {
@@ -122,6 +184,12 @@ export const swallowedFailureExpectedDiagnostics = [
     ruleId: "antidrift/no-catch-substitute",
     message:
       "Catch block ignores the caught error and does not rethrow on every path; narrow for a specific expected failure and rethrow the rest.",
+  },
+  {
+    ruleId: "antidrift/no-catch-substitute",
+    message:
+      "Catch block returns on a broad or unrelated condition instead of narrowing to a specific error class or structured error code.",
+    count: 4,
   },
   {
     ruleId: "antidrift/no-catch-substitute",
