@@ -104,10 +104,6 @@ export function reparseText(text: string) {
 
 export const identityStep = documentParser.transform((text) => text);
 
-export function AmountLabel({ amount }: { amount: string }) {
-  return <span>{amount}</span>;
-}
-
 export function readUser(raw: unknown) {
   return UserSchema.parse(raw);
 }
@@ -309,10 +305,6 @@ export const LocalSessionSchema = z.object({
 export type LocalReleaseChannel = "alpha" | "beta" | "stable";
 
 export const LocalReleaseChannelSchema = z.enum(["alpha", "beta", "stable"]);
-
-export function AmountCell({ amount }: { amount: number }) {
-  return <span>{amount}</span>;
-}
 
 export function parseUntrustedUser(rawJson: string): User {
   return JSON.parse(rawJson);
@@ -549,11 +541,6 @@ const typedBadDiagnostics = [
     message:
       "Do not cast a broad `any`/`unknown`/generic value to a structured contract; decode it at the boundary or narrow it with a checked guard.",
   },
-  {
-    ruleId: "antidrift/no-unformatted-number",
-    message:
-      "Format displayed numbers with Intl.NumberFormat(locale).format(value) so the selected locale controls digits and grouping.",
-  },
 ];
 
 function assertReported(messages, expected, hostLabel) {
@@ -625,6 +612,7 @@ function createTypedEslint(workDir) {
       createEslintConfig({
         files: ["**/*.{ts,tsx}"],
         typedOnly: false,
+        presets: ["all"],
         projectService: true,
         tsconfigRootDir: workDir,
       }),

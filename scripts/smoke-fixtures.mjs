@@ -172,8 +172,6 @@ import undeclaredPackage from "undeclared-real-package";
 import nodePath from "node:path";
 
 export const undeclaredValue = undeclaredPackage;
-/* TODO(ABC-123): tracked work. TODO: untracked work. */
-// FIXME: AI-generated debt without a ticket.
 window.open("/admin", "_blank");
 
 export function acquireUnusedReader(stream: ReadableStream<Uint8Array>) {
@@ -184,10 +182,6 @@ declare function useSnapshotStore<T>(selector: (state: T) => T): T;
 export const freshStore = useSnapshotStore((state: { isMobile: boolean }) => ({
   isMobile: state.isMobile,
 }));
-
-export function renderOptions(options: { title: string }) {
-  options.title = "changed";
-}
 
 declare const queryClient: {
   invalidateQueries: (options: { queryKey: unknown[] }) => void;
@@ -279,23 +273,30 @@ export function processLegacyData(
   rawJson: string,
   payload: unknown
 ) {
-  let chosen: number;
   if (mode === "fast") {
-    chosen = 1;
     return JSON.parse(rawJson) as FirstContract;
-  } else if (mode === "slow") {
-    chosen = 2;
+  }
+  if (mode === "slow") {
     return (payload as unknown as FirstContract).title;
-  } else if (mode === "medium") {
-    chosen = 3;
-  } else if (mode === "turbo") {
-    chosen = 4;
-  } else {
-    chosen = 5;
   }
   const erasedKnown = { id: "known" } as unknown;
   const parsed = z.object({ id: z.string() }).parse(erasedKnown);
-  return [chosen, z.object({ id: z.string() }).parse(parsed)];
+  return [items.length, z.object({ id: z.string() }).parse(parsed)];
+}
+
+export function isRedundantContract(entry: FirstContract): entry is FirstContract {
+  return entry.id.length > 0;
+}
+
+export function isUndercheckedContract(raw: unknown): raw is FirstContract {
+  return typeof raw === "object" && raw !== null && "id" in raw;
+}
+
+export function redundantGuardFallthrough(flag: boolean) {
+  if (flag) {
+    return "same";
+  }
+  return "same";
 }
 
 export async function runInParallel(urls: string[], children: { parentId: string; id: string }[]) {
@@ -354,35 +355,18 @@ export function readNotificationArguments(options: DeliveryOptions) {
   return { enabled: options.email || options.push, original: arguments[0] };
 }
 
-export function shredUnionAndRepeatNullable(
-  scope: { kind: "machine"; machineId: string } | { kind: "project"; projectId: string },
-  entry: { a: string; b: number; c: boolean } | null,
+export function inspectForeignCallbackBag(
   bag: { setA: () => void; setB: () => void; getC: () => string },
   wide: {
     p1: number; p2: number; p3: number; p4: number; p5: number; p6: number;
     p7: number; p8: number; p9: number; p10: number; p11: number;
   }
 ) {
-  const machineId = scope.kind === "machine" ? scope.machineId : null;
-  const projectId = scope.kind === "project" ? scope.projectId : null;
   return {
-    machineId,
-    projectId,
-    a: entry ? entry.a : "",
-    b: entry ? entry.b : 0,
-    c: entry ? entry.c : false,
     bag,
     wide,
   };
 }
-
-declare const ipcMain: {
-  handle: (channel: string, handler: (event: { sender: unknown; senderFrame: unknown }, url: string) => void) => void;
-};
-declare const shell: { openExternal: (url: string) => void };
-ipcMain.handle("open-url", (_event, url) => {
-  shell.openExternal(url);
-});
 
 export function badActivityReducer(
   state: { submitting: boolean; resending: boolean; googleSubmitting: boolean },
@@ -693,7 +677,6 @@ export const expectedRules = [
   "antidrift/no-structural-type-fork",
   "antidrift/no-compat-names",
   "antidrift/no-closed-string-parameter",
-  "antidrift/no-mutable-let-alias",
   "antidrift/no-appeasement-cast",
   "antidrift/no-redundant-schema-parse",
   "antidrift/no-async-array-method",
@@ -701,26 +684,24 @@ export const expectedRules = [
   "antidrift/no-unbound-widget-capture",
   "antidrift/no-raw-touchables",
   "antidrift/require-stable-snapshot",
-  "antidrift/require-authz-check",
   "antidrift/no-handrolled-resource-lifecycle-cells",
   "antidrift/no-appeasement-erasure",
   "antidrift/no-anemic-errors",
   "antidrift/no-fallback-chain",
   "antidrift/no-sentinel-absence-fallback",
-  "antidrift/no-branch-tree",
+  "antidrift/no-redundant-guard",
   "antidrift/no-pass-through-parameters",
   "antidrift/no-unresolved-dependency-types",
   "antidrift/no-contract-appeasement-projection",
   "antidrift/unknown-input-must-be-decoded",
   "antidrift/no-query-join-or-tree-reshape",
   "antidrift/no-unlisted-external-imports",
-  "antidrift/no-todo-without-issue",
   "antidrift/require-safe-window-open",
   "antidrift/require-stream-reader-disposal",
-  "antidrift/no-argument-mutation-side-effect",
   "antidrift/require-query-key-factory",
   "antidrift/no-path-prefix-containment",
   "antidrift/no-inline-style-colors",
+  "antidrift/valid-type-predicate",
 ];
 
 export const expectedDiagnostics = [
@@ -767,19 +748,19 @@ export const expectedDiagnostics = [
     count: 4,
   },
   {
-    ruleId: "antidrift/no-branch-tree",
+    ruleId: "antidrift/no-redundant-guard",
     message:
-      "Discriminated union 'scope' is shredded into parallel nullable bindings; narrow 'scope' once via switch or a case table instead.",
+      "Redundant guard branch returns/throws the exact same value as the immediately following fallthrough statement; delete the no-op branch.",
   },
   {
-    ruleId: "antidrift/no-branch-tree",
+    ruleId: "antidrift/valid-type-predicate",
     message:
-      "Nullable binding 'entry' is tested across 3+ ternaries in the same scope; narrow 'entry' once or use a resolved default object.",
+      "Type predicate 'entry is FirstContract' is redundant because 'entry' is already typed as 'FirstContract'.",
   },
   {
-    ruleId: "antidrift/no-branch-tree",
+    ruleId: "antidrift/valid-type-predicate",
     message:
-      "Branch tree has 5 arms; declare a typed case table instead of chaining if/else branches.",
+      "Type predicate for 'FirstContract' only checks 1/3 required fields on an 'unknown' value; validate the full contract or use a schema decoder.",
   },
   {
     ruleId: "antidrift/no-sentinel-absence-fallback",
@@ -938,18 +919,6 @@ export const expectedDiagnostics = [
     count: 1,
   },
   {
-    ruleId: "antidrift/no-todo-without-issue",
-    message:
-      "TODO comment must include a tracked issue reference (e.g. TODO(ABC-123)).",
-    count: 1,
-  },
-  {
-    ruleId: "antidrift/no-todo-without-issue",
-    message:
-      "AI debt comment is forbidden. Replace with immediate fix or a tracked issue reference outside source files.",
-    count: 1,
-  },
-  {
     ruleId: "antidrift/require-safe-window-open",
     message:
       "Pass noopener or noreferrer in the third argument to window.open() so the browser isolates the opener.",
@@ -965,12 +934,6 @@ export const expectedDiagnostics = [
     ruleId: "antidrift/require-stable-snapshot",
     message:
       "Selector passed to 'useSnapshotStore' returns a fresh object/array/derived collection without an equality comparator, so every store update re-renders (and Zustand v5 loops). Wrap the selector with useShallow / pass shallow, or select primitives separately.",
-    count: 1,
-  },
-  {
-    ruleId: "antidrift/no-argument-mutation-side-effect",
-    message:
-      "Function mutates argument 'options' in place instead of returning a result.",
     count: 1,
   },
   {

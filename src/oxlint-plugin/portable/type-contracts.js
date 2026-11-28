@@ -10,6 +10,7 @@ import {
   checkObjectAliasWrites,
   checkPaddedEntity,
 } from "./entity-adapters.js";
+import { mergeVisitors } from "../shared/merge-visitors.js";
 import { isRuleFile, scopeProperties } from "../shared/rule-scope.js";
 import {
   isObjectSchemaMethod,
@@ -434,38 +435,25 @@ export const noContractAppeasementProjectionRule = {
   },
 };
 
-export const noRedundantTypePredicateRule = {
+export const validTypePredicateRule = {
   meta: {
     type: "problem",
     docs: {
       description:
-        "Disallow type predicates that restate the parameter type, that TypeScript infers from a nullish callback check, or that conflate a root discriminator with facet narrowing.",
+        "Enforce sound, non-redundant type predicates: disallow predicates that restate the parameter type, restate inferable nullish callback checks, conflate root discriminators with facet narrowing, or narrow broad inputs (`unknown`, `any`, `object`, `Record`) without validating every required field.",
     },
     schema: SCOPE_SCHEMA,
   },
   create(context) {
     if (!isRuleFile(context)) return {};
     const checkFunction = (node) => checkRedundantPredicate(node, context);
-    return {
-      FunctionDeclaration: checkFunction,
-      FunctionExpression: checkFunction,
-      ArrowFunctionExpression: checkFunction,
-    };
-  },
-};
-
-export const noUndercheckedTypePredicateRule = {
-  meta: {
-    type: "problem",
-    docs: {
-      description:
-        "Disallow `x is T` / `asserts x is T` predicates on broad inputs (`unknown`, `any`, `object`, `Record`) that do not read every required field of the target contract.",
-    },
-    schema: SCOPE_SCHEMA,
-  },
-  create(context) {
-    return isRuleFile(context)
-      ? createUndercheckedPredicateVisitors(context)
-      : {};
+    return mergeVisitors(
+      {
+        FunctionDeclaration: checkFunction,
+        FunctionExpression: checkFunction,
+        ArrowFunctionExpression: checkFunction,
+      },
+      createUndercheckedPredicateVisitors(context)
+    );
   },
 };

@@ -5,6 +5,3 @@ This product adapts components from the following open-source projects:
 
 1. @rikalabs/oxlint-standards (https://github.com/Rika-Labs/oxlint-standards)
    Copyright (c) 2026 Dillon Mulroy, licensed under the MIT License.
-
-2. eslint-plugin-sentry / no-calling-components-as-functions (https://github.com/getsentry/sentry)
-   Copyright (c) Functional Software, Inc. dba Sentry, licensed under the MIT License.

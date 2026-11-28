@@ -203,6 +203,7 @@ function createTypedEslint(repoDir, options) {
       createEslintConfig({
         files: ["**/*.{ts,tsx,mts,cts}"],
         typedOnly: !options.ruleFilter,
+        presets: options.ruleFilter ? ["all"] : [],
         rules: selectedRuleOverrides(options.ruleFilter),
       }),
     ],
@@ -355,6 +356,7 @@ async function main() {
       JSON.stringify(
         createOxlintConfig({
           pluginSpecifier: resolve(REPO_ROOT, "src/oxlint-plugin/index.js"),
+          presets: options.ruleFilter ? ["all"] : [],
           rules: selectedRuleOverrides(options.ruleFilter),
         }),
         null,

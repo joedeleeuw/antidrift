@@ -35,17 +35,80 @@ function resolvesToUiModule(typeNode, sourceCode) {
   );
 }
 
+function isInsideUnionType(node) {
+  for (let cur = node.parent; cur; cur = cur.parent) {
+    if (cur.type === "TSUnionType") return true;
+    if (
+      cur.type !== "TSTypeLiteral" &&
+      cur.type !== "TSIntersectionType" &&
+      cur.type !== "TSParenthesizedType" &&
+      cur.type !== "TSTypeAnnotation" &&
+      cur.type !== "TSPropertySignature"
+    ) {
+      return false;
+    }
+  }
+  return false;
+}
+
+function enclosingDeclaredTypeName(node) {
+  for (let cur = node.parent; cur; cur = cur.parent) {
+    if (
+      (cur.type === "TSInterfaceDeclaration" ||
+        cur.type === "TSTypeAliasDeclaration") &&
+      cur.id?.type === "Identifier"
+    ) {
+      return cur.id;
+    }
+    if (
+      cur.type !== "TSTypeLiteral" &&
+      cur.type !== "TSInterfaceBody" &&
+      cur.type !== "TSIntersectionType" &&
+      cur.type !== "TSParenthesizedType" &&
+      cur.type !== "TSTypeAnnotation" &&
+      cur.type !== "TSPropertySignature"
+    ) {
+      return null;
+    }
+  }
+  return null;
+}
+
+function isNamedTypeUsedInUnion(nameNode, sourceCode) {
+  if (!nameNode) return false;
+  const binding = findVariable(sourceCode, nameNode);
+  if (!binding) return false;
+  return binding.references.some((ref) => {
+    if (ref.identifier === nameNode) return false;
+    for (let cur = ref.identifier.parent; cur; cur = cur.parent) {
+      if (cur.type === "TSUnionType") return true;
+      if (
+        cur.type !== "TSTypeReference" &&
+        cur.type !== "TSIntersectionType" &&
+        cur.type !== "TSParenthesizedType"
+      ) {
+        return false;
+      }
+    }
+    return false;
+  });
+}
+
 export function checkOptionalNeverProperty(node, context) {
   if (
-    node.optional &&
-    node.typeAnnotation?.typeAnnotation?.type === "TSNeverKeyword"
+    !node.optional ||
+    node.typeAnnotation?.typeAnnotation?.type !== "TSNeverKeyword"
   ) {
-    context.report({
-      node,
-      message:
-        "Do not use `prop?: never` XOR bag hacks; model mutually exclusive shapes as a discriminated union or derive with `Omit<Base, ...>`.",
-    });
+    return;
   }
+  if (isInsideUnionType(node)) return;
+  const ownerId = enclosingDeclaredTypeName(node);
+  if (isNamedTypeUsedInUnion(ownerId, context.sourceCode)) return;
+  context.report({
+    node,
+    message:
+      "Do not use `prop?: never` tombstone properties on standalone contracts; remove the field, derive with `Omit<Base, ...>`, or model mutually exclusive variants in a union.",
+  });
 }
 
 export function checkTypeReferenceProvenance(node, context) {

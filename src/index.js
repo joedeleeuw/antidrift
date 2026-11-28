@@ -4,10 +4,13 @@ export {
   eslintTypedPreset,
 } from "./eslint-config/index.js";
 export {
+  allRules,
   astOnlyPreset,
   astOnlyRules,
   createOxlintConfig,
   oxlintPreset,
+  presetRuleNames,
+  presetRules,
   recommendedRules,
   typedRuleNames,
   typedRules,

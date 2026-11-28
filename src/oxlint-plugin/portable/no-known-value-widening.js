@@ -4,6 +4,10 @@ import {
   isRawDeserializeCall,
 } from "./boundary-decode-checks.js";
 import { checkGenericErasureCall } from "./generic-erasure-checks.js";
+import {
+  checkRecordSatisfiesErasure,
+  recordSatisfiesErasureMessages,
+} from "./no-partial-record-satisfies.js";
 import { topLevelTypeDeclarations } from "./type-predicate-checks.js";
 import {
   classifyWideningTarget,
@@ -910,7 +914,7 @@ export const noAppeasementErasureRule = {
     type: "problem",
     docs: {
       description:
-        "Disallow widening known values to broad/unknown types, `Record<ClosedKey, V>` case-table annotations, unknown type aliases, and unknown-error helpers applied to known errors.",
+        "Disallow widening known values to broad/unknown types, `Record<ClosedKey, V>` case-table annotations, `satisfies Partial<Record<...>>` / `Record<K, unknown>`, unknown type aliases, and unknown-error helpers applied to known errors.",
     },
     schema: [
       {
@@ -920,6 +924,7 @@ export const noAppeasementErasureRule = {
       },
     ],
     messages: {
+      ...recordSatisfiesErasureMessages,
       widening:
         "The explicit {{target}} type on {{subject}} discards known type evidence. Keep inference, validate with `satisfies`, or use a named owner contract.",
       widenThenAssert:
@@ -974,6 +979,9 @@ export const noAppeasementErasureRule = {
         currentDeclarator = node;
         widening.VariableDeclarator(node);
         currentDeclarator = null;
+      },
+      TSSatisfiesExpression(node) {
+        checkRecordSatisfiesErasure(node, context);
       },
       TSAsExpression: checkAssertion,
       TSTypeAssertion: checkAssertion,

@@ -14,7 +14,6 @@ import {
   findVariable,
   functionReturnsJsx,
   hasWidgetDirective,
-  isFunctionLike,
   staticPropertyName,
 } from "../shared/scope.js";
 import {
@@ -325,40 +324,78 @@ export const reactMaxComponentPropsRule = {
   },
 };
 
-const NON_BRANCH_CONTAINERS = new Set([
-  "ForStatement",
-  "ForInStatement",
-  "ForOfStatement",
-  "WhileStatement",
-  "DoWhileStatement",
-  "TryStatement",
-  "SwitchStatement",
+const AST_META_KEYS = new Set([
+  "parent",
+  "loc",
+  "range",
+  "start",
+  "end",
+  "raw",
+  "extra",
 ]);
 
-function isOnlyConditionalWrite(write, declarationContainer) {
-  let sawIf = false;
-  for (
-    let cur = write.identifier?.parent;
-    cur && cur !== declarationContainer;
-    cur = cur.parent
-  ) {
-    if (cur.type === "IfStatement") {
-      sawIf = true;
-      continue;
-    }
-    if (isFunctionLike(cur) || NON_BRANCH_CONTAINERS.has(cur.type)) {
-      return false;
-    }
+function singleExitStatement(stmt) {
+  if (!stmt) return null;
+  if (stmt.type === "ReturnStatement" || stmt.type === "ThrowStatement") {
+    return stmt;
   }
-  return sawIf;
+  if (stmt.type === "BlockStatement" && stmt.body.length === 1) {
+    return singleExitStatement(stmt.body[0]);
+  }
+  return null;
 }
 
-export const noMutableLetAliasRule = {
+function sameAstNode(left, right) {
+  if (left === right) return true;
+  if (
+    !left ||
+    !right ||
+    typeof left !== "object" ||
+    typeof right !== "object"
+  ) {
+    return false;
+  }
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return (
+      Array.isArray(left) &&
+      Array.isArray(right) &&
+      left.length === right.length &&
+      left.every((entry, idx) => sameAstNode(entry, right[idx]))
+    );
+  }
+  if (left.type !== right.type) return false;
+  const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
+  for (const key of keys) {
+    if (AST_META_KEYS.has(key)) continue;
+    if (!sameAstNode(left[key], right[key])) return false;
+  }
+  return true;
+}
+
+function checkIdenticalGuardFallthrough(blockNode, context) {
+  const statements = blockNode.body ?? [];
+  for (let idx = 0; idx < statements.length - 1; idx += 1) {
+    const stmt = statements[idx];
+    if (stmt.type !== "IfStatement" || stmt.alternate !== null) continue;
+    const branchExit = singleExitStatement(stmt.consequent);
+    const nextExit = singleExitStatement(statements[idx + 1]);
+    if (!branchExit || !nextExit || branchExit.type !== nextExit.type) continue;
+    if (sameAstNode(branchExit.argument, nextExit.argument)) {
+      context.report({
+        node: stmt,
+        message:
+          "Redundant guard branch returns/throws the exact same value as the immediately following fallthrough statement; delete the no-op branch.",
+      });
+    }
+  }
+}
+
+export const noRedundantGuardRule = {
   meta: {
-    type: "suggestion",
+    type: "problem",
     docs: {
       description:
-        "Disallow mutable let bindings that are only assigned across if/else branches.",
+        "Disallow guard `if` branches without `else` that return or throw the exact same expression as the immediately following fallthrough statement.",
     },
     schema: [
       {
@@ -370,27 +407,9 @@ export const noMutableLetAliasRule = {
   },
   create(context) {
     if (!isRuleFile(context)) return {};
-    const sourceCode = context.sourceCode;
     return {
-      VariableDeclaration(node) {
-        if (node.kind !== "let") return;
-        for (const decl of node.declarations) {
-          if (decl.id?.type !== "Identifier" || decl.init !== null) continue;
-          const binding = findVariable(sourceCode, decl.id);
-          if (!binding) continue;
-          const writes = binding.references.filter((reference) =>
-            reference.isWrite()
-          );
-          if (
-            writes.length >= 2 &&
-            writes.every((write) => isOnlyConditionalWrite(write, node.parent))
-          ) {
-            context.report({
-              node: decl,
-              message: `Mutable binding '${decl.id.name}' is only assigned across conditional branches; compute a const expression or return early instead.`,
-            });
-          }
-        }
+      BlockStatement(node) {
+        checkIdenticalGuardFallthrough(node, context);
       },
     };
   },

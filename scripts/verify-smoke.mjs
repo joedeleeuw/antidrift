@@ -8,6 +8,7 @@ import tsParser from "@typescript-eslint/parser";
 import { ESLint } from "eslint";
 
 import {
+  allRules,
   antidriftPlugin,
   astOnlyPreset,
   astOnlyRules,
@@ -16,6 +17,8 @@ import {
   eslintPreset,
   eslintTypedPreset,
   oxlintPreset,
+  presetRuleNames,
+  presetRules,
   recommendedRules,
   rules,
   typedRuleNames,
@@ -33,26 +36,71 @@ import { runTypedEslintSmoke } from "./typed-eslint-smoke.mjs";
 import { runVagueNamesSmoke } from "./vague-names-smoke.mjs";
 
 const repoRoot = resolve(import.meta.dirname, "..");
-const expectedRuleCount = 88;
+const expectedRuleCount = 68;
+const expectedCoreCount = 54;
+const expectedCoreTypedCount = 18;
+const expectedCoreAstCount = 36;
+const expectedTotalTypedCount = 19;
 
 assert.equal(antidriftPlugin.meta.name, "antidrift");
 const ruleNames = Object.keys(rules);
 assert.equal(
   ruleNames.length,
   expectedRuleCount,
-  `Expected ${expectedRuleCount} rules, got ${ruleNames.length}`
+  `Expected ${expectedRuleCount} registered rules, got ${ruleNames.length}`
 );
-assert.equal(Object.keys(recommendedRules).length, expectedRuleCount);
-assert.equal(typedRuleNames.length, 23);
-assert.equal(Object.keys(typedRules).length, 23);
-assert.equal(Object.keys(astOnlyRules).length, 65);
+assert.equal(Object.keys(allRules).length, expectedRuleCount);
+assert.equal(Object.keys(recommendedRules).length, expectedCoreCount);
+assert.equal(typedRuleNames.length, expectedTotalTypedCount);
+assert.equal(Object.keys(typedRules).length, expectedCoreTypedCount);
+assert.equal(Object.keys(astOnlyRules).length, expectedCoreAstCount);
 assert.equal(
   Object.keys(typedRules).length + Object.keys(astOnlyRules).length,
-  expectedRuleCount
+  expectedCoreCount
 );
 assert.equal(eslintTypedPreset.name, "antidrift/typed");
 assert.deepEqual(eslintTypedPreset.rules, typedRules);
 assert.deepEqual(astOnlyPreset.rules, astOnlyRules);
+assert.deepEqual(
+  createOxlintConfig({ presets: ["all"] }).rules,
+  allRules,
+  "presets: ['all'] must equal allRules"
+);
+assert.equal(
+  Object.keys(createOxlintConfig({ presets: ["react-ui"] }).rules).length,
+  expectedCoreCount + presetRuleNames["react-ui"].length
+);
+assert.equal(
+  Object.keys(createOxlintConfig({ presets: ["convex", "expo"] }).rules).length,
+  expectedCoreCount +
+    presetRuleNames.convex.length +
+    presetRuleNames.expo.length
+);
+assert.equal(
+  Object.keys(
+    createEslintConfig({ typedOnly: true, presets: ["effect"] }).rules
+  ).length,
+  expectedTotalTypedCount
+);
+assert.equal(
+  recommendedRules["antidrift/no-inline-style-colors"],
+  undefined,
+  "Core recommendedRules must exclude opt-in react-ui rules"
+);
+assert.equal(
+  recommendedRules["antidrift/no-vague-names"],
+  undefined,
+  "Core recommendedRules must exclude opt-in org rules"
+);
+assert.equal(
+  presetRules["react-ui"]["antidrift/no-inline-style-colors"],
+  "error"
+);
+assert.throws(
+  () => createOxlintConfig({ presets: ["nonexistent-preset"] }),
+  RangeError,
+  "Unknown preset name must fail loudly with RangeError"
+);
 
 for (const [name, rule] of Object.entries(rules)) {
   assert.equal(
@@ -61,9 +109,9 @@ for (const [name, rule] of Object.entries(rules)) {
     `Rule ${name} must expose create(context)`
   );
   assert.equal(
-    recommendedRules[`antidrift/${name}`],
+    allRules[`antidrift/${name}`],
     "error",
-    `Preset must enable antidrift/${name}`
+    `allRules must enable antidrift/${name}`
   );
   assert.ok(
     rule.meta?.schema?.[0]?.properties?.files,
@@ -107,6 +155,7 @@ try {
     JSON.stringify(
       createOxlintConfig({
         pluginSpecifier: resolve(repoRoot, "src/oxlint-plugin/index.js"),
+        presets: ["all"],
       }),
       null,
       2
@@ -198,6 +247,7 @@ try {
       },
       createEslintConfig({
         files: ["**/*.{ts,tsx}"],
+        presets: ["all"],
       }),
     ],
   });

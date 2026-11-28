@@ -1,17 +1,24 @@
 import tsParser from "@typescript-eslint/parser";
 
 import {
+  allRules,
   astOnlyRules,
   defaultIgnorePatterns,
+  presetRuleNames,
+  presetRules,
   recommendedRules,
+  selectAntidriftRules,
   typedRuleNames,
   typedRules,
 } from "../oxlint-config/index.js";
 import { antidriftPlugin } from "../oxlint-plugin/index.js";
 
 export {
+  allRules,
   astOnlyRules,
   defaultIgnorePatterns,
+  presetRuleNames,
+  presetRules,
   recommendedRules,
   typedRuleNames,
   typedRules,
@@ -23,10 +30,14 @@ export function createEslintConfig(options = {}) {
     ignores = [],
     rules: ruleOverrides = {},
     typedOnly = false,
+    presets = [],
     tsconfigRootDir,
     projectService,
   } = options;
-  const baseRules = typedOnly ? typedRules : recommendedRules;
+  const baseRules = selectAntidriftRules({
+    presets,
+    mode: typedOnly ? "typed" : "all",
+  });
   const enableProjectService = typedOnly || projectService === true;
   const projectServiceOptions = {};
   if (enableProjectService) {

@@ -1,4 +1,3 @@
-import { isRuleFile, scopeProperties } from "../shared/rule-scope.js";
 import { isIdentifier } from "./ast.js";
 
 const unwrapReadonlyType = (typeNode) => {
@@ -10,6 +9,7 @@ const unwrapReadonlyType = (typeNode) => {
   }
   return typeNode;
 };
+
 const isBroadEntryType = (typeNode) => {
   const unwrapped = unwrapReadonlyType(typeNode);
   if (!unwrapped) return false;
@@ -50,6 +50,7 @@ const classifyRecordSatisfies = (typeNode) => {
   }
   return null;
 };
+
 const isObjectLiteralExpression = (node) => {
   if (node?.type === "ObjectExpression") {
     return true;
@@ -63,41 +64,24 @@ const isObjectLiteralExpression = (node) => {
   }
   return false;
 };
-export default {
-  meta: {
-    schema: [
-      {
-        type: "object",
-        properties: scopeProperties,
-        additionalProperties: false,
-      },
-    ],
 
-    type: "problem",
-    messages: {
-      noPartialRecordSatisfies:
-        "Don't pin an object literal with `satisfies Partial<Record<...>>` " +
-        "— Partial cancels the totality check satisfies would otherwise " +
-        "give you, so a union member can silently fall through. Make the " +
-        "record total (explicit 'none'/false/null per member), narrow the " +
-        "key union, or add an eslint-disable naming what absence means " +
-        "for genuinely sparse data.",
-      noBroadValueRecordSatisfies:
-        "Don't pin an object literal with `satisfies Record<K, unknown | any | object | {}>` — an erased value type hides malformed entries; specify the concrete entry contract.",
-    },
-  },
-  create(context) {
-    if (!isRuleFile(context)) return {};
-
-    return {
-      TSSatisfiesExpression(node) {
-        if (!isObjectLiteralExpression(node.expression)) {
-          return;
-        }
-        const messageId = classifyRecordSatisfies(node.typeAnnotation);
-        if (!messageId) return;
-        context.report({ node, messageId });
-      },
-    };
-  },
+export const recordSatisfiesErasureMessages = {
+  noPartialRecordSatisfies:
+    "Don't pin an object literal with `satisfies Partial<Record<...>>` " +
+    "— Partial cancels the totality check satisfies would otherwise " +
+    "give you, so a union member can silently fall through. Make the " +
+    "record total (explicit 'none'/false/null per member), narrow the " +
+    "key union, or add an eslint-disable naming what absence means " +
+    "for genuinely sparse data.",
+  noBroadValueRecordSatisfies:
+    "Don't pin an object literal with `satisfies Record<K, unknown | any | object | {}>` — an erased value type hides malformed entries; specify the concrete entry contract.",
 };
+
+export function checkRecordSatisfiesErasure(node, context) {
+  if (!isObjectLiteralExpression(node.expression)) {
+    return;
+  }
+  const messageId = classifyRecordSatisfies(node.typeAnnotation);
+  if (!messageId) return;
+  context.report({ node, messageId });
+}

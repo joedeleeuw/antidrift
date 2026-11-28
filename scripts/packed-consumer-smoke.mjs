@@ -142,7 +142,7 @@ function verifyConsumerOxlint(options) {
   const pluginSpecifier = join(pkgDir, "src/oxlint-plugin/index.js");
   writeFileSync(
     consumerOxlintConfig,
-    JSON.stringify(createOxlintConfig({ pluginSpecifier })),
+    JSON.stringify(createOxlintConfig({ pluginSpecifier, presets: ["all"] })),
     "utf8"
   );
   const oxlintBin = resolve(repoRoot, "node_modules/.bin/oxlint");
@@ -189,7 +189,7 @@ async function verifyConsumerEslint({
           parserOptions: { ecmaFeatures: { jsx: true } },
         },
       },
-      createEslintConfig({ files: ["**/*.{ts,tsx}"] }),
+      createEslintConfig({ files: ["**/*.{ts,tsx}"], presets: ["all"] }),
     ],
   });
   const [eslintGood, eslintBad] = await eslint.lintFiles([
@@ -388,7 +388,7 @@ async function verifyPackedTypedConsumer({
           },
         },
       },
-      createEslintConfig({ files: ["**/*.{ts,tsx}"] }),
+      createEslintConfig({ files: ["**/*.{ts,tsx}"], presets: ["all"] }),
     ],
   });
   const [eslintGood, eslintBad] = await eslint.lintFiles([typedGood, typedBad]);

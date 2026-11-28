@@ -25,7 +25,7 @@ function isReactNamespace(sourceCode, node) {
 
 // Only React's own forwardRef/memo (named, aliased, default or namespace
 // import) prove a component; a local helper spelled `memo` does not.
-export function isComponentWrapperCall(sourceCode, node) {
+function isComponentWrapperCall(sourceCode, node) {
   if (node?.type !== "CallExpression") return false;
   const callee = node.callee;
   if (callee.type === "Identifier") {

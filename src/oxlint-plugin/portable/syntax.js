@@ -2,7 +2,7 @@ const TEST_FILENAME_PATTERN =
   /(?:\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)(?:test|tests|__tests__)(?:\/|$))/;
 export const isTestFilename = (filename) =>
   typeof filename === "string" && TEST_FILENAME_PATTERN.test(filename);
-export const toNode = (candidate) => {
+const toNode = (candidate) => {
   if (!candidate || typeof candidate !== "object") {
     return null;
   }
@@ -12,7 +12,7 @@ export const toNode = (candidate) => {
   }
   return candidate;
 };
-export const toNodeArray = (candidate) => {
+const toNodeArray = (candidate) => {
   if (!Array.isArray(candidate)) {
     return [];
   }
@@ -24,13 +24,6 @@ export const getNode = (node, key) => toNode(node[key]);
 export const getNodeArray = (node, key) => toNodeArray(node[key]);
 export const getString = (candidate) =>
   typeof candidate === "string" ? candidate : null;
-export const getCommentText = (candidate) => {
-  const node = toNode(candidate);
-  if (!node) {
-    return "";
-  }
-  return getString(node.value) ?? "";
-};
 export const getIdentifierName = (candidate) => {
   const node = toNode(candidate);
   if (!node || node.type !== "Identifier") {
@@ -106,11 +99,3 @@ export const unwrapChainExpression = (candidate) => {
   }
   return toNode(node.expression);
 };
-const FIXTURE_OR_DOCS_PATTERN =
-  /\.(fixture|mock|stub)\.[cm]?[jt]sx?$|(?:^|\/)(__fixtures__|__mocks__|docs|fixtures)\//;
-export const isFixtureOrDocsFile = (filename) =>
-  typeof filename === "string" && FIXTURE_OR_DOCS_PATTERN.test(filename);
-const MIGRATION_PATTERN =
-  /(?:^|\/)(?:migrations?|db\/migrations)(?:\/|$)|(?:^|\/)\d+[_-][^/]+\.[cm]?[jt]sx?$/;
-export const isMigrationFile = (filename) =>
-  typeof filename === "string" && MIGRATION_PATTERN.test(filename);

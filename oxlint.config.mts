@@ -10,6 +10,7 @@ import { createOxlintConfig } from "./src/oxlint-config/index.js";
 
 const antidrift = createOxlintConfig({
   pluginSpecifier: "./src/oxlint-plugin/index.js",
+  presets: ["org"],
 });
 const tooling = createToolingConfig({
   repoRoot: import.meta.dirname,

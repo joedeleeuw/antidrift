@@ -26,12 +26,6 @@ const TYPE_WRAPPERS = new Set([
   "TSSatisfiesExpression",
   "TSTypeAssertion",
 ]);
-const MUTATOR_NAME =
-  /^(?:apply|mutate|populate|write|fill|register|install|set|update|append|push|record)(?:[A-Z_\d]|$)/u;
-const MUTABLE_HOST_TYPE =
-  /^(?:Headers|URLSearchParams|FormData|Set|WeakSet|Element|Node|Document|Window|(?:HTML|SVG)\w*Element|\w*Stream|\w*Writer)$/u;
-const EXEMPT_MUTATION_PARAM =
-  /^(?:cache|ctx|context|memo|acc|accumulator|out|draft|state|req|res)$/iu;
 
 function returnedCall(body) {
   if (!body) return null;
@@ -62,17 +56,6 @@ export function functionBinding(node) {
     parent?.type === "ExportDefaultDeclaration" ||
     parent?.parent?.parent?.type === "ExportNamedDeclaration";
   return { name, exported };
-}
-
-function hasValueReturn(body) {
-  return (
-    findDescendant(
-      body,
-      (candidate) =>
-        candidate.type === "ReturnStatement" && candidate.argument !== null,
-      (candidate) => !isFunctionLike(candidate)
-    ) !== null
-  );
 }
 
 export function isLocalFunctionBinding(identifier, sourceCode) {
@@ -344,93 +327,6 @@ export function outcomeTranslation(node, sourceCode) {
         count: String(count),
       }
     : null;
-}
-
-function qualifiedTypeName(typeName) {
-  if (typeName?.type === "Identifier") return typeName.name;
-  if (typeName?.type !== "TSQualifiedName") return "";
-  const left = qualifiedTypeName(typeName.left);
-  return left && typeName.right?.type === "Identifier"
-    ? `${left}.${typeName.right.name}`
-    : "";
-}
-
-function typeReferenceName(parameter) {
-  const annotation = parameter.typeAnnotation?.typeAnnotation;
-  return annotation?.type === "TSTypeReference"
-    ? qualifiedTypeName(annotation.typeName)
-    : "";
-}
-
-function isMutableCellParameter(parameter, typeName) {
-  if (/(?:^|\.)(?:MutableRefObject|RefObject|Ref)$/u.test(typeName)) {
-    return true;
-  }
-  const annotation = parameter.typeAnnotation?.typeAnnotation;
-  if (annotation?.type !== "TSTypeLiteral") return false;
-  return annotation.members.some(
-    (member) =>
-      member.type === "TSPropertySignature" &&
-      member.readonly !== true &&
-      ((member.key?.type === "Identifier" && member.key.name === "current") ||
-        (member.key?.type === "Literal" && member.key.value === "current"))
-  );
-}
-
-function mutationSite(reference, isMap, isMutableCell) {
-  const member = reference.identifier?.parent;
-  if (
-    member?.type !== "MemberExpression" ||
-    member.object !== reference.identifier
-  ) {
-    return null;
-  }
-  const site = member.parent;
-  if (
-    (site?.type === "AssignmentExpression" && site.left === member) ||
-    (site?.type === "UpdateExpression" && site.argument === member)
-  ) {
-    return isMutableCell && staticPropertyName(member) === "current"
-      ? null
-      : site;
-  }
-  return isMap &&
-    site?.type === "CallExpression" &&
-    site.callee === member &&
-    staticPropertyName(member) === "set"
-    ? site
-    : null;
-}
-
-export function argumentMutations(node, sourceCode) {
-  const name = functionBinding(node)?.name ?? "";
-  if (
-    node.body?.type !== "BlockStatement" ||
-    hasValueReturn(node.body) ||
-    MUTATOR_NAME.test(name)
-  ) {
-    return [];
-  }
-  const mutations = [];
-  for (const parameter of node.params) {
-    const typeName = typeReferenceName(parameter);
-    if (
-      parameter.type !== "Identifier" ||
-      EXEMPT_MUTATION_PARAM.test(parameter.name) ||
-      MUTABLE_HOST_TYPE.test(typeName)
-    ) {
-      continue;
-    }
-    const references = findVariable(sourceCode, parameter)?.references ?? [];
-    const isMutableCell = isMutableCellParameter(parameter, typeName);
-    const site = references
-      .map((reference) =>
-        mutationSite(reference, typeName === "Map", isMutableCell)
-      )
-      .find(Boolean);
-    if (site) mutations.push({ node: site, name: parameter.name });
-  }
-  return mutations;
 }
 
 function exitsEarly(statement) {

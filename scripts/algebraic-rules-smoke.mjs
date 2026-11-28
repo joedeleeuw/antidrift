@@ -469,6 +469,33 @@ export function NarrowedTitleLeaf({
 }) {
   return <span>{t(title)}</span>;
 }
+
+export type MutuallyExclusiveTarget =
+  | { url: string; filePath?: never }
+  | { url?: never; filePath: string };
+
+interface CardPaymentVariant {
+  cardId: string;
+  iban?: never;
+}
+interface BankPaymentVariant {
+  cardId?: never;
+  iban: string;
+}
+export type PaymentVariant = CardPaymentVariant | BankPaymentVariant;
+
+export function isCheckedPair(
+  raw: unknown
+): raw is { id: string; title: string } {
+  return (
+    typeof raw === "object" &&
+    raw !== null &&
+    "id" in raw &&
+    "title" in raw &&
+    typeof raw.id === "string" &&
+    typeof raw.title === "string"
+  );
+}
 `;
 
 const expectedAstBadRules = [
@@ -476,9 +503,9 @@ const expectedAstBadRules = [
   "antidrift/no-async-io-hazard",
   "antidrift/no-unbounded-or-unindexed-sql",
   "antidrift/unknown-input-must-be-decoded",
-  "antidrift/no-partial-record-satisfies",
+  "antidrift/no-appeasement-erasure",
   "antidrift/no-compat-names",
-  "antidrift/no-branch-tree",
+  "antidrift/no-redundant-guard",
   "antidrift/no-query-envelope-leak",
   "antidrift/no-pass-through-parameters",
   "antidrift/require-query-key-factory",

@@ -1,12 +1,28 @@
 import type tsParser from "@typescript-eslint/parser";
 
+import type {
+  AntidriftPresetName,
+  AntidriftPresetSelection,
+} from "../oxlint-config/index.js";
 import type { antidriftPlugin } from "../oxlint-plugin/index.js";
+
+export type { AntidriftPresetName, AntidriftPresetSelection };
 
 export declare const defaultIgnorePatterns: readonly string[];
 
 export declare const typedRuleNames: readonly string[];
 
+export declare const presetRuleNames: Readonly<
+  Record<AntidriftPresetName, readonly string[]>
+>;
+
+export declare const presetRules: Readonly<
+  Record<AntidriftPresetName, Readonly<Record<string, "error">>>
+>;
+
 export declare const recommendedRules: Readonly<Record<string, "error">>;
+
+export declare const allRules: Readonly<Record<string, "error">>;
 
 export declare const typedRules: Readonly<Record<string, "error">>;
 
@@ -19,6 +35,7 @@ export interface CreateEslintConfigOptions {
   readonly ignores?: readonly string[];
   readonly rules?: Readonly<Record<string, unknown>>;
   readonly typedOnly?: boolean;
+  readonly presets?: readonly AntidriftPresetSelection[];
   readonly tsconfigRootDir?: string;
   readonly projectService?: ParserOptions["projectService"];
 }

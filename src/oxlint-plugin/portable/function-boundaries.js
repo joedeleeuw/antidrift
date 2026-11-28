@@ -1,5 +1,4 @@
 import {
-  argumentMutations,
   booleanModeParameter,
   closedCollectionGuard,
   functionBinding,
@@ -232,44 +231,6 @@ export const noWrappingFunctionsRule = {
   create(context) {
     if (!isRuleFile(context)) return {};
     return wrappingVisitors(context);
-  },
-};
-
-export const noArgumentMutationSideEffectRule = {
-  meta: {
-    type: "problem",
-    docs: {
-      description:
-        "Disallow functions that mutate properties or elements of their arguments as a side effect instead of returning a value.",
-    },
-    schema: SCOPE_SCHEMA,
-    messages: {
-      mutatesArg:
-        "Function mutates argument '{{name}}' in place instead of returning a result.",
-    },
-  },
-  create(context) {
-    if (!isRuleFile(context)) return {};
-    function check(node) {
-      if (
-        node.type !== "FunctionDeclaration" &&
-        !functionBinding(node)?.exported
-      ) {
-        return;
-      }
-      for (const mutation of argumentMutations(node, context.sourceCode)) {
-        context.report({
-          node: mutation.node,
-          messageId: "mutatesArg",
-          data: { name: mutation.name },
-        });
-      }
-    }
-    return {
-      FunctionDeclaration: check,
-      FunctionExpression: check,
-      ArrowFunctionExpression: check,
-    };
   },
 };
 
