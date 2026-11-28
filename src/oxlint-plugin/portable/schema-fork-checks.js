@@ -76,7 +76,7 @@ function rarestFieldBucket(fieldNames, ownersByFieldName) {
 
 export function checkSubsetOrWidenedOwner(context, declaration, fieldNames) {
   const index = getProgramIndex(context.sourceCode);
-  if (!index?.ownersByFieldName || fieldNames.length < 1) return false;
+  if (!index?.ownersByFieldName || fieldNames.length < 2) return false;
   const filename = ruleFilename(context);
   const candidatePriority = classifyFileOriginPriority(filename);
   const bucket = rarestFieldBucket(fieldNames, index.ownersByFieldName);

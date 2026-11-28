@@ -295,10 +295,12 @@ function promiseCatchCallbackParamName(node) {
 
 function decodeCalleeFromExpr(expression) {
   let cur = unwrapChainExpression(expression);
-  if (cur?.type === "AwaitExpression")
+  if (cur?.type === "AwaitExpression") {
     cur = unwrapChainExpression(cur.argument);
-  while (cur?.type === "MemberExpression")
+  }
+  while (cur?.type === "MemberExpression") {
     cur = unwrapChainExpression(cur.object);
+  }
   const callee = cur?.type === "CallExpression" ? cur.callee : null;
   const method = getMemberPropertyName(callee);
   const receiver = getIdentifierName(getNode(callee ?? {}, "object"));
