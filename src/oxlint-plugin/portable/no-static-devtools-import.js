@@ -7,6 +7,8 @@ const DEVTOOLS_PACKAGES = new Set([
   "@tanstack/react-router-devtools",
   "@tanstack/react-table-devtools",
 ]);
+const BARE_DEVTOOLS_PACKAGE_RE =
+  /^(?:@[^/]+\/)?[\w-]*devtools(?:\/[\w-]+)*$|^@[^/]+\/[\w-]+\/devtools$/u;
 export default {
   meta: {
     schema: [
@@ -23,7 +25,7 @@ export default {
     type: "problem",
     messages: {
       staticDevtoolsPackage:
-        "Keep TanStack devtools package imports inside the approved lazy-loaded devtools modules.",
+        "Keep devtools package imports inside approved lazy-loaded devtools modules behind a dynamic import.",
       staticDevtoolsModule:
         "Keep devtools modules behind a dynamic import so route shells can mount before devtools code loads.",
     },
@@ -37,7 +39,10 @@ export default {
         if (typeof source !== "string" || isTypeOnlyModule(node)) {
           return;
         }
-        if (DEVTOOLS_PACKAGES.has(source)) {
+        if (
+          DEVTOOLS_PACKAGES.has(source) ||
+          (!source.startsWith(".") && BARE_DEVTOOLS_PACKAGE_RE.test(source))
+        ) {
           context.report({ node, messageId: "staticDevtoolsPackage" });
           return;
         }

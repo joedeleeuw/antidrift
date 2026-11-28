@@ -29,7 +29,7 @@ export default defineConfig({
 
 ## Two-Host Setup (Oxlint + Typed ESLint)
 
-To run the 62 AST-only rules in Oxlint and the 21 TypeChecker-enhanced rules in Typed ESLint without duplicate diagnostics:
+To run the 65 AST-only rules in Oxlint and the 23 TypeChecker-enhanced rules in Typed ESLint without duplicate diagnostics:
 
 ```ts
 // oxlint.config.mts

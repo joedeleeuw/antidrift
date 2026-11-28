@@ -43,6 +43,7 @@ export const typedRuleNames = Object.freeze([
   "no-explicit-type-arguments-on-owned-api",
   "no-hypothetical-seam",
   "no-pass-through-parameters",
+  "no-query-envelope-leak",
   "no-redundant-schema-parse",
   "no-redundant-type-predicate",
   "no-service-constructor-imports",
@@ -54,6 +55,7 @@ export const typedRuleNames = Object.freeze([
   "no-wrapping-functions",
   "optional-input-earns-optionality",
   "react-max-component-props",
+  "require-bounded-body-read",
   "unknown-input-must-be-decoded",
 ]);
 

@@ -383,6 +383,38 @@ function checkSwitchStatement(node, context) {
   }
 }
 
+function singleExitStatement(stmt) {
+  if (!stmt) return null;
+  if (stmt.type === "ReturnStatement" || stmt.type === "ThrowStatement") {
+    return stmt;
+  }
+  if (stmt.type === "BlockStatement" && stmt.body.length === 1) {
+    return singleExitStatement(stmt.body[0]);
+  }
+  return null;
+}
+
+function checkIdenticalGuardFallthrough(blockNode, context) {
+  const statements = blockNode.body ?? [];
+  const sourceCode = context.sourceCode;
+  for (let idx = 0; idx < statements.length - 1; idx += 1) {
+    const stmt = statements[idx];
+    if (stmt.type !== "IfStatement" || stmt.alternate !== null) continue;
+    const branchExit = singleExitStatement(stmt.consequent);
+    const nextExit = singleExitStatement(statements[idx + 1]);
+    if (!branchExit || !nextExit || branchExit.type !== nextExit.type) continue;
+    const leftText = sourceCode.getText(branchExit).replaceAll(/\s+/gu, " ");
+    const rightText = sourceCode.getText(nextExit).replaceAll(/\s+/gu, " ");
+    if (leftText === rightText) {
+      context.report({
+        node: stmt,
+        message:
+          "Redundant guard branch returns/throws the exact same value as the immediately following fallthrough statement; delete the no-op branch.",
+      });
+    }
+  }
+}
+
 function createBranchChecks(context) {
   const scopeCounts = new Map();
   return {
@@ -393,6 +425,7 @@ function createBranchChecks(context) {
     BlockStatement(node) {
       checkShreddedBindings(node, context);
       checkNegatedDiscriminantScatter(node, context);
+      checkIdenticalGuardFallthrough(node, context);
     },
     ConditionalExpression(node) {
       checkRepeatedNullableTernary(node, scopeCounts, context);

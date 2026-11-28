@@ -126,7 +126,7 @@ export const requireConvexReturnValidatorRule = {
 };
 
 const OWNED_PACKAGES =
-  /^(?:convex\/react|@trpc\/|@tanstack\/react-query|swr|@apollo\/client|urql|@reduxjs\/toolkit\/query)/u;
+  /^(?:convex\/react|@trpc\/|@tanstack\/react-query|swr|@apollo\/client|urql|@reduxjs\/toolkit\/query|kysely|drizzle-orm)/u;
 const INFERRED_QUERY_HOOK = /^use(?:Suspense|Infinite)?Query$/u;
 const OWNED_HOOK =
   /^use(?:[A-Z]\w*)?(?:Query|Queries|PaginatedQuery|InfiniteQuery|LazyQuery|Mutation|SWR)$/u;

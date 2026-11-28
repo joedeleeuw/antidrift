@@ -11,6 +11,7 @@ import {
   contentSignature,
   createEmptyFileSnapshot,
   resolveWorkspaceRoot,
+  scalarIdFieldKeys,
   syncUnloadedWorkspacePackages,
 } from "./workspace-package-scan.js";
 
@@ -240,21 +241,91 @@ function extractPropTypesFromChecker(targetType, fields, checker) {
   return propTypes;
 }
 
+function recordTableCatalogExport(
+  expSymbol,
+  fileName,
+  origin,
+  checker,
+  snapshot
+) {
+  const rawType = checker.getTypeOfSymbol?.(expSymbol);
+  if (!rawType) return;
+  const memberSymbols = checker.getPropertiesOfType(rawType) ?? [];
+  if (memberSymbols.length < 1 || memberSymbols.length > 80) return;
+  const priority = ORIGIN_PRIORITY[origin] ?? 2;
+  const inferSelectSym = checker.getPropertyOfType(rawType, "$inferSelect");
+  if (inferSelectSym) {
+    const rowType = checker.getTypeOfSymbol?.(inferSelectSym);
+    const fields = (checker.getPropertiesOfType(rowType) ?? [])
+      .map((prop) => prop?.name)
+      .filter((col) => typeof col === "string" && !col.startsWith("__"));
+    const unique = [...new Set(fields)].toSorted();
+    if (unique.length >= 2 && unique.length <= 40) {
+      snapshot.exportedOwners.push({
+        name: expSymbol.name,
+        fileName,
+        origin,
+        priority,
+        kind: "table",
+        fields: unique,
+        fieldSet: new Set(unique),
+        fieldKey: unique.join(","),
+        propTypes: extractPropTypesFromChecker(rowType, unique, checker),
+      });
+    }
+    return;
+  }
+  for (const prop of memberSymbols) {
+    const tableName = prop?.name;
+    if (typeof tableName !== "string" || tableName.startsWith("__")) continue;
+    const entryType = checker.getTypeOfSymbol?.(prop);
+    const colsSym =
+      entryType && checker.getPropertyOfType(entryType, "columns");
+    const colsType = colsSym && checker.getTypeOfSymbol?.(colsSym);
+    if (!colsType) continue;
+    const colNames = (checker.getPropertiesOfType(colsType) ?? [])
+      .map((col) => col?.name)
+      .filter((col) => typeof col === "string" && !col.startsWith("__"));
+    const unique = [...new Set(colNames)].toSorted();
+    if (unique.length < 2 || unique.length > 40) continue;
+    snapshot.exportedOwners.push({
+      name: tableName,
+      fileName,
+      origin,
+      priority,
+      kind: "table",
+      fields: unique,
+      fieldSet: new Set(unique),
+      fieldKey: unique.join(","),
+      propTypes: null,
+    });
+  }
+}
+
 function recordExportedSymbol(expSymbol, fileName, origin, checker, snapshot) {
   const name = expSymbol?.name;
   if (typeof name !== "string" || name.startsWith("__")) return;
   if (origin === "package" || origin === "workspace") {
     snapshot.declaredNames.add(name);
   }
+  const priority = ORIGIN_PRIORITY[origin] ?? 2;
+  for (const fieldKey of scalarIdFieldKeys(name)) {
+    snapshot.scalarIdSchemas.set(fieldKey, { name, fileName, priority });
+  }
   const targetType = resolveExportTargetType(expSymbol, fileName, checker);
-  if (!targetType) return;
+  if (!targetType) {
+    if (origin !== "node_modules") {
+      recordTableCatalogExport(expSymbol, fileName, origin, checker, snapshot);
+    }
+    return;
+  }
   const unionLiterals = extractStringUnionLiterals(targetType, checker);
   if (unionLiterals) {
     snapshot.unionOwners.push({
       name,
       fileName,
       origin,
-      priority: ORIGIN_PRIORITY[origin] ?? 2,
+      priority,
       literals: unionLiterals,
       unionKey: unionLiterals.join("|"),
     });
@@ -276,7 +347,7 @@ function recordExportedSymbol(expSymbol, fileName, origin, checker, snapshot) {
     name,
     fileName,
     origin,
-    priority: ORIGIN_PRIORITY[origin] ?? 2,
+    priority,
     fields,
     fieldSet: new Set(fields),
     fieldKey: fields.join(","),
@@ -510,10 +581,40 @@ function recordEffectSignal(snapshot, tsNode, ts) {
   }
 }
 
+function recordUnexportedUnionNode(tsNode, snapshot, ts) {
+  if (!ts || !tsNode) return;
+  if (ts.isCallExpression(tsNode) && tsNode.arguments?.length > 0) {
+    const callee = tsNode.expression;
+    if (
+      ts.isPropertyAccessExpression(callee) &&
+      (callee.name.text === "enum" || callee.name.text === "picklist")
+    ) {
+      const arg = tsNode.arguments[0];
+      if (!ts.isArrayLiteralExpression(arg) || arg.elements.length < 3) return;
+      const literals = [];
+      for (const element of arg.elements) {
+        if (!ts.isStringLiteral(element)) return;
+        literals.push(element.text);
+      }
+      const unique = sortedUniqueUnionLiterals(literals);
+      if (unique && unique.length >= 3) {
+        snapshot.unexportedUnions.push({
+          name: tsNode.parent?.name?.text ?? "inline",
+          fileName: snapshot.fileName,
+          unionKey: unique.join("|"),
+        });
+      }
+    }
+  }
+}
+
 function walkSourceFileNode(tsNode, walkContext) {
   if (!tsNode || typeof tsNode !== "object") return;
   const { inTestFile, checker, snapshot, ts } = walkContext;
   recordEffectSignal(snapshot, tsNode, ts);
+  if (!inTestFile) {
+    recordUnexportedUnionNode(tsNode, snapshot, ts);
+  }
   if (typeof tsNode.name?.text === "string" && tsNode.parent?.statements) {
     snapshot.declaredNames.add(tsNode.name.text);
   }
@@ -599,11 +700,58 @@ function mergeCallStats(targetMap, sourceMap) {
   }
 }
 
+function mergeSnapshotIntoIndex(snapshot, index) {
+  for (const owner of snapshot.exportedOwners) {
+    index.exportedOwners.push(owner);
+    addOwnerToBucketMap(index.ownersByFieldKey, owner.fieldKey, owner);
+    for (const field of owner.fields) {
+      addOwnerToBucketMap(index.ownersByFieldName, field, owner);
+    }
+  }
+  for (const unionOwner of snapshot.unionOwners) {
+    addOwnerToBucketMap(
+      index.ownersByUnionKey,
+      unionOwner.unionKey,
+      unionOwner
+    );
+  }
+  for (const entry of snapshot.unexportedUnions ?? []) {
+    addOwnerToBucketMap(index.unexportedUnionsByKey, entry.unionKey, entry);
+  }
+  for (const [fieldKey, entry] of snapshot.scalarIdSchemas ?? []) {
+    const prev = index.scalarIdSchemas.get(fieldKey);
+    if (!prev || entry.priority < prev.priority) {
+      index.scalarIdSchemas.set(fieldKey, entry);
+    }
+  }
+  for (const name of snapshot.declaredNames) {
+    addSetEntry(index.declaredNames, name, snapshot.fileName);
+  }
+  for (const [seamKey, impls] of snapshot.implementedSeams) {
+    for (const implId of impls) {
+      addSetEntry(index.implementedSeams, seamKey, implId);
+    }
+  }
+  mergeCallStats(index.callStats, snapshot.callStats);
+  for (const [importedName, count] of snapshot.importCounts) {
+    index.importCounts.set(
+      importedName,
+      (index.importCounts.get(importedName) ?? 0) + count
+    );
+  }
+  if (snapshot.isEffectModule) {
+    index.effectModules.add(snapshot.fileName);
+  }
+}
+
 function mergeFileSnapshots(fileSnapshots) {
   const index = {
     exportedOwners: [],
     ownersByFieldKey: new Map(),
+    ownersByFieldName: new Map(),
     ownersByUnionKey: new Map(),
+    unexportedUnionsByKey: new Map(),
+    scalarIdSchemas: new Map(),
     declaredNames: new Map(),
     implementedSeams: new Map(),
     callStats: new Map(),
@@ -611,37 +759,10 @@ function mergeFileSnapshots(fileSnapshots) {
     effectModules: new Set(),
   };
   for (const snapshot of fileSnapshots.values()) {
-    for (const owner of snapshot.exportedOwners) {
-      index.exportedOwners.push(owner);
-      addOwnerToBucketMap(index.ownersByFieldKey, owner.fieldKey, owner);
-    }
-    for (const unionOwner of snapshot.unionOwners) {
-      addOwnerToBucketMap(
-        index.ownersByUnionKey,
-        unionOwner.unionKey,
-        unionOwner
-      );
-    }
-    for (const name of snapshot.declaredNames) {
-      addSetEntry(index.declaredNames, name, snapshot.fileName);
-    }
-    for (const [seamKey, impls] of snapshot.implementedSeams) {
-      for (const implId of impls) {
-        addSetEntry(index.implementedSeams, seamKey, implId);
-      }
-    }
-    mergeCallStats(index.callStats, snapshot.callStats);
-    for (const [importedName, count] of snapshot.importCounts) {
-      index.importCounts.set(
-        importedName,
-        (index.importCounts.get(importedName) ?? 0) + count
-      );
-    }
-    if (snapshot.isEffectModule) {
-      index.effectModules.add(snapshot.fileName);
-    }
+    mergeSnapshotIntoIndex(snapshot, index);
   }
   sortOwnerBuckets(index.ownersByFieldKey);
+  sortOwnerBuckets(index.ownersByFieldName);
   sortOwnerBuckets(index.ownersByUnionKey);
   return index;
 }

@@ -15,8 +15,12 @@ import {
   functionReturnsJsx,
   hasWidgetDirective,
   isFunctionLike,
+  staticPropertyName,
 } from "../shared/scope.js";
 import {
+  firstPartyContract,
+  getResolvedType,
+  getTypeServices,
   resolvedDeclarationFiles,
   resolvedOwnedPropertyNames,
 } from "../shared/type-services.js";
@@ -177,6 +181,69 @@ function checkReexports(node, stem, context) {
   checkSplitModuleCeremony(node, context);
 }
 
+function inspectPropFieldUtilization(propIdent, sourceCode, context) {
+  const services = getTypeServices(sourceCode);
+  if (!services) return;
+  const contract = firstPartyContract(
+    getResolvedType(propIdent, sourceCode),
+    services
+  );
+  if (!contract || contract.properties.length < 8) return;
+  const binding = findVariable(sourceCode, propIdent);
+  if (!binding) return;
+  const readFields = new Set();
+  let sawRead = false;
+  for (const ref of binding.references) {
+    if (!ref.isRead()) continue;
+    sawRead = true;
+    const parent = ref.identifier.parent;
+    if (
+      parent?.type === "MemberExpression" &&
+      parent.object === ref.identifier
+    ) {
+      const key = staticPropertyName(parent);
+      if (!key) return;
+      readFields.add(key);
+      continue;
+    }
+    if (
+      parent?.type === "VariableDeclarator" &&
+      parent.init === ref.identifier &&
+      parent.id?.type === "ObjectPattern"
+    ) {
+      for (const prop of parent.id.properties) {
+        if (prop.type === "RestElement" || prop.computed || !prop.key?.name) {
+          return;
+        }
+        readFields.add(prop.key.name);
+      }
+      continue;
+    }
+    return;
+  }
+  if (!sawRead || readFields.size === 0 || readFields.size > 3) return;
+  if (readFields.size / contract.properties.length > 0.3) return;
+  const fieldsText = [...readFields].slice(0, 3).join(", ");
+  context.report({
+    node: propIdent,
+    message: `Component prop '${propIdent.name}' accepts ${contract.properties.length}-field '${contract.name}' but only reads ${readFields.size} field(s) (${fieldsText}); pass narrow scalar/view props instead of coupling this render node to an overloaded domain record.`,
+  });
+}
+
+function checkOverloadedLeafProps(firstParam, context) {
+  if (firstParam?.type !== "ObjectPattern") return;
+  for (const property of firstParam.properties) {
+    if (property.type !== "Property") continue;
+    const target =
+      property.value?.type === "AssignmentPattern"
+        ? property.value.left
+        : property.value;
+    if (target?.type === "Identifier") {
+      inspectPropFieldUtilization(target, context.sourceCode, context);
+    }
+  }
+}
+
 function checkComponentProps(node, typeDeclarations, context) {
   if (
     !functionReturnsJsx(node) ||
@@ -217,7 +284,9 @@ function checkComponentProps(node, typeDeclarations, context) {
       node: first,
       message: `Component accepts ${total} props (max ${max}); group cohesive props or compose children instead.`,
     });
+    return;
   }
+  checkOverloadedLeafProps(first, context);
 }
 
 function createComponentPropChecks(context) {

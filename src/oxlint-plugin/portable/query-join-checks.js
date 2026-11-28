@@ -18,7 +18,6 @@ import {
   calleeName,
   constInitializer,
   findVariable,
-  functionNameOf,
   isFunctionLike,
   isNullishNode,
   isRenderOwner,
@@ -28,10 +27,7 @@ import {
   unwrapAwaitedExpression,
   unwrapExpression,
 } from "../shared/scope.js";
-import {
-  isBroadResolvedType,
-  resolvedPropertyShape,
-} from "../shared/type-services.js";
+import { resolvedPropertyShape } from "../shared/type-services.js";
 
 const SCOPE_SCHEMA = [
   { type: "object", properties: scopeProperties, additionalProperties: false },
@@ -151,9 +147,7 @@ function hasIterationEquijoin(node, sourceCode) {
 }
 
 const REACTIVE_QUERY_PACKAGES =
-  /^(?:@tanstack\/react-query|convex\/react|swr|@apollo\/client|@trpc\/|@reduxjs\/toolkit\/query|urql)/u;
-const ADAPTER_QUERY_HOOK_NAME =
-  /^use(?:Suspense)?(?:Infinite)?(?:Query|Queries|PaginatedQuery|SWR)$/u;
+  /^(?:@tanstack\/react-query|convex\/react|swr|@apollo\/client|@trpc\/|@reduxjs\/toolkit\/query|urql|@powersync\/react|dexie-react-hooks)/u;
 const QUERY_SOURCE_HOOK =
   /^use(?:[A-Z]\w*)?(?:Query|Queries|PaginatedQuery|InfiniteQuery|SWR)(?:State|Subscription)?$/u;
 const READ_CALLEE =
@@ -163,12 +157,6 @@ const READ_ROOT =
 const WRITE_OR_LIFECYCLE_CALLEE =
   /^(?:connect|begin|start|open|init|close|lock|acquire|login|transaction|create|insert|update|upsert|delete|remove|save|set|write|put|post|patch|send|emit|publish|execute|exec|run|commit|rollback|cancel|abort|reset|clear|drop|alter|migrate)/iu;
 const LIFECYCLE_ENVELOPE_KEYS = lifecycleKeys;
-const ENVELOPE_KEYS = new Set([
-  "data",
-  "results",
-  "error",
-  ...LIFECYCLE_ENVELOPE_KEYS,
-]);
 const JOIN_METHODS = new Set(["find", "filter", "map", "flatMap", "reduce"]);
 const NON_JOIN_CALLEES = new Set([
   "Boolean",
@@ -179,6 +167,11 @@ const NON_JOIN_CALLEES = new Set([
   "max",
   "min",
 ]);
+const SQL_READ_START_RE = /^\s*(?:SELECT|WITH)\b/iu;
+const SQL_MUTATION_OR_LOCK_RE =
+  /\b(?:INSERT|UPDATE|DELETE|FOR\s+UPDATE|FOR\s+SHARE|LOCK|CREATE|ALTER|DROP)\b/iu;
+const TX_REGISTRAR_RE =
+  /^(?:begin|transaction|\$transaction|withTransaction|writeTransaction|readTransaction|readLock)$/u;
 
 function isEnvelopePropertyList(keys) {
   return (
@@ -230,7 +223,32 @@ function queryResultKind(call, sourceCode) {
   return imported ? "unknown" : "envelope";
 }
 
-const STORE_HOOK_NAMES = new Set(["useAtomValue", "useSelector", "useStore"]);
+const STORE_HOOK_NAMES = new Set([
+  "useAtomValue",
+  "useSelector",
+  "useStore",
+  "useSyncExternalStore",
+]);
+const DOMAIN_HOOK_SOURCE_RE =
+  /(?:^|\/)(?:reads?|queries|query|stores?|data|catalog|directory|sync|db|sql|models?|state|api|client|powersync|convex|dexie|trpc|apollo|swr)(?:[./-]|$)/iu;
+const DOMAIN_READ_HOOK_NAME_RE =
+  /^use(?:List|Get|Fetch|Load|Read|Find|Watch|Subscribe|Live|All)[A-Z]\w*$/u;
+const NON_DATA_HOOK_RE =
+  /^(?:useState|useReducer|useRef|useMemo|useCallback|useEffect|useLayoutEffect|useContext|useId|useTransition|useDeferredValue|useOptimistic|useActionState)$|(?:Actions?|Mutation|Setter|Dispatch|Controller|Focus|Scroll|Layout|Theme|Style|Copy|Nav|Router|Navigation|Auth|Translation|Form|Modal|Dialog|Toast|Keyboard|Dimensions)$/u;
+
+function isDomainImportedHook(call, sourceCode) {
+  const callee = unwrapExpression(call.callee);
+  if (callee?.type !== "Identifier") return false;
+  if (NON_DATA_HOOK_RE.test(callee.name)) return false;
+  const def = findVariable(sourceCode, callee)?.defs?.[0];
+  if (def?.type !== "ImportBinding") return false;
+  const src = def.parent?.source?.value ?? "";
+  return (
+    DOMAIN_HOOK_SOURCE_RE.test(src) ||
+    ((src.startsWith(".") || src.startsWith("@/")) &&
+      DOMAIN_READ_HOOK_NAME_RE.test(callee.name))
+  );
+}
 
 function isReactiveStoreCall(node) {
   const call = unwrapExpression(node);
@@ -246,7 +264,11 @@ function isReactiveQueryCall(node, sourceCode) {
   if (!HOOK_NAME.test(name) || /(?:Mutation|Client|Context)$/u.test(name)) {
     return false;
   }
-  if (QUERY_SOURCE_HOOK.test(name) || isImportedQueryCallee(call, sourceCode)) {
+  if (
+    QUERY_SOURCE_HOOK.test(name) ||
+    isImportedQueryCallee(call, sourceCode) ||
+    isDomainImportedHook(call, sourceCode)
+  ) {
     return true;
   }
   const shape = resolvedPropertyShape(call, sourceCode);
@@ -572,26 +594,100 @@ function isReadCall(call, sourceCode) {
   );
 }
 
+function isSqlReadTemplate(node) {
+  if (node?.type !== "TaggedTemplateExpression") return false;
+  const tagName =
+    node.tag?.type === "Identifier"
+      ? node.tag.name
+      : staticPropertyName(node.tag);
+  if (!/^(?:sql|tx|trx|db)$/iu.test(tagName)) return false;
+  const text = node.quasi.quasis.map((quasi) => quasi.value.raw).join(" ");
+  return SQL_READ_START_RE.test(text) && !SQL_MUTATION_OR_LOCK_RE.test(text);
+}
+
+function enclosingTxParamBinding(block, sourceCode) {
+  const enclosingFunction = nearestFunction(block);
+  const call = enclosingFunction?.parent;
+  if (
+    !enclosingFunction ||
+    call?.type !== "CallExpression" ||
+    !TX_REGISTRAR_RE.test(staticPropertyName(call.callee)) ||
+    enclosingFunction.params[0]?.type !== "Identifier"
+  ) {
+    return null;
+  }
+  return findVariable(sourceCode, enclosingFunction.params[0]);
+}
+
+function referencesBinding(node, binding, sourceCode) {
+  if (!binding) return false;
+  return (
+    findDescendant(
+      node,
+      (cand) =>
+        cand.type === "Identifier" && findVariable(sourceCode, cand) === binding
+    ) !== null
+  );
+}
+
+function unwrapAwaitedReadExpr(expr, sourceCode) {
+  const unwrapped = unwrapExpression(expr);
+  if (!unwrapped) return null;
+  if (unwrapped.type === "AwaitExpression") {
+    const inner = unwrapExpression(unwrapped.argument);
+    return isReadCall(inner, sourceCode) || isSqlReadTemplate(inner)
+      ? unwrapped
+      : null;
+  }
+  if (
+    unwrapped.type === "CallExpression" &&
+    unwrapped.arguments.length === 1 &&
+    /^(?:parse|parseAsync|decodeUnknownSync|decodeSync)$/u.test(
+      staticPropertyName(unwrapped.callee)
+    )
+  ) {
+    return unwrapAwaitedReadExpr(unwrapped.arguments[0], sourceCode);
+  }
+  return null;
+}
+
 function awaitedRead(statement, sourceCode) {
   const declarator =
     statement.type === "VariableDeclaration" &&
     statement.declarations.length === 1
       ? statement.declarations[0]
       : null;
-  const awaited = unwrapExpression(declarator?.init);
-  const call =
-    awaited?.type === "AwaitExpression"
-      ? unwrapExpression(awaited.argument)
-      : null;
-  return isReadCall(call, sourceCode) ? { awaited, declarator } : null;
+  const awaited = declarator
+    ? unwrapAwaitedReadExpr(declarator.init, sourceCode)
+    : null;
+  return awaited ? { awaited, declarator } : null;
+}
+
+function isPureConstStatement(statement) {
+  if (statement.type !== "VariableDeclaration" || statement.kind !== "const") {
+    return false;
+  }
+  return (
+    findDescendant(
+      statement,
+      (cand) => cand.type === "AwaitExpression",
+      (cand) => !isFunctionLike(cand)
+    ) === null
+  );
 }
 
 function checkWaterfall(block, context) {
   if (!nearestFunction(block)?.async) return;
+  const sourceCode = context.sourceCode;
+  const txBinding = enclosingTxParamBinding(block, sourceCode);
   const declaredNames = new Set();
   for (const statement of block.body) {
-    const read = awaitedRead(statement, context.sourceCode);
+    const read = awaitedRead(statement, sourceCode);
     if (!read) {
+      if (!isPureConstStatement(statement)) declaredNames.clear();
+      continue;
+    }
+    if (txBinding && referencesBinding(read.awaited, txBinding, sourceCode)) {
       declaredNames.clear();
       continue;
     }
@@ -716,116 +812,6 @@ function queryJoinVisitors(context) {
     ArrowFunctionExpression: checkFunction,
   };
 }
-
-function isQueryEnvelope(node) {
-  if (node?.type !== "ObjectExpression") return false;
-  let hits = 0;
-  let hasLifecycleKey = false;
-  for (const prop of node.properties) {
-    if (prop.type === "Property" && prop.key?.type === "Identifier") {
-      const keyName = prop.key.name;
-      if (ENVELOPE_KEYS.has(keyName)) hits += 1;
-      if (LIFECYCLE_ENVELOPE_KEYS.has(keyName)) hasLifecycleKey = true;
-    }
-  }
-  return hasLifecycleKey && hits >= 2 && hits === node.properties.length;
-}
-
-function isEnvelopeReturningCall(call, sourceCode, convexDirectValueHooks) {
-  if (call?.type !== "CallExpression") return false;
-  const hookName = calleeName(call);
-  if (!HOOK_NAME.test(hookName) || convexDirectValueHooks.has(hookName)) {
-    return false;
-  }
-  const shape = resolvedPropertyShape(call, sourceCode);
-  if (shape && shape.all.length > 0 && !isBroadResolvedType(call, sourceCode)) {
-    return isEnvelopePropertyList(shape.all);
-  }
-  return (
-    ADAPTER_QUERY_HOOK_NAME.test(hookName) ||
-    isImportedQueryCallee(call, sourceCode)
-  );
-}
-
-function checkReturnedExpr(returned, context, convexDirectValueHooks) {
-  const node = unwrapExpression(
-    returned.type === "ReturnStatement" ? returned.argument : returned
-  );
-  if (isQueryEnvelope(node)) {
-    context.report({
-      node: returned,
-      message:
-        "Custom hook leaks a raw query lifecycle envelope; return narrowed domain data or handle lifecycle states inside the boundary.",
-    });
-    return;
-  }
-  const call =
-    node?.type === "Identifier"
-      ? unwrapExpression(
-          findVariable(context.sourceCode, node)?.defs?.[0]?.node?.init
-        )
-      : node;
-  if (
-    isEnvelopeReturningCall(call, context.sourceCode, convexDirectValueHooks)
-  ) {
-    context.report({
-      node: returned,
-      message:
-        "Custom hook returns a raw query result directly; return domain data instead of forwarding the query envelope.",
-    });
-  }
-}
-
-function queryEnvelopeVisitors(context) {
-  const convexDirectValueHooks = new Set();
-  function checkFunction(node) {
-    const name = functionNameOf(node);
-    if (!name || !HOOK_NAME.test(name) || ADAPTER_QUERY_HOOK_NAME.test(name)) {
-      return;
-    }
-    if (node.body?.type !== "BlockStatement") {
-      checkReturnedExpr(node.body, context, convexDirectValueHooks);
-      return;
-    }
-    for (const stmt of node.body.body) {
-      if (stmt.type === "ReturnStatement" && stmt.argument) {
-        checkReturnedExpr(stmt, context, convexDirectValueHooks);
-      }
-    }
-  }
-  return {
-    ImportDeclaration(node) {
-      if (node.source?.value !== "convex/react") return;
-      for (const spec of node.specifiers ?? []) {
-        if (
-          spec.type === "ImportSpecifier" &&
-          spec.imported?.type === "Identifier" &&
-          spec.imported.name === "useQuery"
-        ) {
-          convexDirectValueHooks.add(spec.local.name);
-        }
-      }
-    },
-    FunctionDeclaration: checkFunction,
-    FunctionExpression: checkFunction,
-    ArrowFunctionExpression: checkFunction,
-  };
-}
-
-export const noQueryEnvelopeLeakRule = {
-  meta: {
-    type: "problem",
-    docs: {
-      description:
-        "Disallow custom `use*` hooks that leak raw query lifecycle envelopes (`{ data, isLoading, error }`) instead of returning domain state.",
-    },
-    schema: SCOPE_SCHEMA,
-  },
-  create(context) {
-    if (!isRuleFile(context)) return {};
-    return queryEnvelopeVisitors(context);
-  },
-};
 
 export const noQueryJoinOrTreeReshapeRule = {
   meta: {

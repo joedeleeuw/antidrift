@@ -21,6 +21,8 @@ export function createEmptyFileSnapshot(fileName, origin, astOnly) {
     astOnly,
     exportedOwners: [],
     unionOwners: [],
+    unexportedUnions: [],
+    scalarIdSchemas: new Map(),
     declaredNames: new Set(),
     implementedSeams: new Map(),
     callStats: new Map(),
@@ -135,45 +137,135 @@ function recordVariableDeclaredNames(ts, nameNode, snapshot) {
   }
 }
 
+const OBJECT_SCHEMA_METHOD =
+  /^(?:object|strictObject|looseObject|Object|Struct)$/u;
+const TABLE_CALL_NAME = /^(?:pgTable|sqliteTable|mysqlTable|defineTable)$/u;
+const SCALAR_ID_SCHEMA_RE = /^([a-z][A-Za-z0-9]*)IdSchema$/u;
+
+export function scalarIdFieldKeys(schemaName) {
+  const match = SCALAR_ID_SCHEMA_RE.exec(schemaName);
+  if (!match) return [];
+  const camelStem = match[1];
+  const snakeStem = camelStem.replaceAll(/([A-Z])/gu, "_$1").toLowerCase();
+  return [...new Set([`${camelStem}Id`, `${snakeStem}_id`])];
+}
+
+function extractObjectLiteralKeys(ts, objectNode) {
+  if (!objectNode || !ts.isObjectLiteralExpression(objectNode)) return null;
+  const keys = [];
+  for (const prop of objectNode.properties) {
+    if (ts.isSpreadAssignment(prop)) return null;
+    const key = prop.name?.text;
+    if (typeof key !== "string" || key.startsWith("__")) return null;
+    keys.push(key);
+  }
+  const unique = [...new Set(keys)].toSorted();
+  return unique.length >= 2 && unique.length <= 40 ? unique : null;
+}
+
+function extractSchemaObjectFieldsFromInit(ts, rawInit) {
+  let call = unwrapValueExpression(ts, rawInit);
+  while (call && ts.isCallExpression(call)) {
+    const callee = unwrapValueExpression(ts, call.expression);
+    if (
+      callee &&
+      ts.isPropertyAccessExpression(callee) &&
+      OBJECT_SCHEMA_METHOD.test(callee.name.text) &&
+      call.arguments.length >= 1
+    ) {
+      return extractObjectLiteralKeys(
+        ts,
+        unwrapValueExpression(ts, call.arguments[0])
+      );
+    }
+    if (
+      callee &&
+      ts.isIdentifier(callee) &&
+      TABLE_CALL_NAME.test(callee.text) &&
+      call.arguments.length >= 1
+    ) {
+      const colArg =
+        callee.text === "defineTable" ? call.arguments[0] : call.arguments[1];
+      return extractObjectLiteralKeys(ts, unwrapValueExpression(ts, colArg));
+    }
+    if (!callee || !ts.isPropertyAccessExpression(callee)) break;
+    call = unwrapValueExpression(ts, callee.expression);
+  }
+  return null;
+}
+
+function extractTableCatalogEntries(ts, rawInit) {
+  const init = unwrapValueExpression(ts, rawInit);
+  if (!init || !ts.isObjectLiteralExpression(init)) return [];
+  const tables = [];
+  for (const prop of init.properties) {
+    const tableName = prop.name?.text;
+    const tableSpec = ts.isPropertyAssignment(prop)
+      ? unwrapValueExpression(ts, prop.initializer)
+      : null;
+    if (!tableName || !tableSpec || !ts.isObjectLiteralExpression(tableSpec)) {
+      continue;
+    }
+    const columnsProp = tableSpec.properties.find(
+      (entry) =>
+        ts.isPropertyAssignment(entry) && entry.name?.text === "columns"
+    );
+    const cols = columnsProp
+      ? extractObjectLiteralKeys(
+          ts,
+          unwrapValueExpression(ts, columnsProp.initializer)
+        )
+      : null;
+    if (cols) tables.push({ name: tableName, fields: cols });
+  }
+  return tables;
+}
+
+function extractInterfaceOrLiteralFields(ts, members) {
+  if (!Array.isArray(members) || members.length < 2 || members.length > 40) {
+    return null;
+  }
+  const fields = [];
+  for (const member of members) {
+    if (!ts.isPropertySignature(member)) return null;
+    const key = member.name?.text;
+    if (typeof key !== "string" || key.startsWith("__")) return null;
+    fields.push(key);
+  }
+  const unique = [...new Set(fields)].toSorted();
+  return unique.length >= 2 ? unique : null;
+}
+
+function pushExportedOwner(snapshot, ownerMeta, fields) {
+  snapshot.exportedOwners.push({
+    ...ownerMeta,
+    fields,
+    fieldSet: new Set(fields),
+    fieldKey: fields.join(","),
+    propTypes: null,
+  });
+}
+
 function indexVariableDeclaration(decl, exported, context) {
   if (!decl.name) return;
   const { ts, fileName, packagePriority, snapshot } = context;
-  let init = decl.initializer;
-  while (init && ts.isParenthesizedExpression(init)) {
-    init = init.expression;
-  }
-  if (exported) {
-    recordVariableDeclaredNames(ts, decl.name, snapshot);
-    const name = ts.isIdentifier(decl.name) ? decl.name.text : null;
-    if (name && init) {
-      const literals = extractArrayLiteralsFromInit(ts, init);
-      if (literals) {
-        snapshot.unionOwners.push({
-          name,
-          fileName,
-          origin: "package",
-          priority: packagePriority,
-          literals,
-          unionKey: literals.join("|"),
-        });
-      }
+  const init = unwrapValueExpression(ts, decl.initializer);
+  const name = ts.isIdentifier(decl.name) ? decl.name.text : null;
+  if (!exported) {
+    const localLiterals =
+      name && init ? extractArrayLiteralsFromInit(ts, init) : null;
+    if (localLiterals && localLiterals.length >= 3) {
+      snapshot.unexportedUnions.push({
+        name,
+        fileName,
+        unionKey: localLiterals.join("|"),
+      });
     }
+    return;
   }
-}
-
-function indexClassDeclaration(statement, exported, context) {
-  const { ts, snapshot } = context;
-  if (exported && statement.name && ts.isIdentifier(statement.name)) {
-    snapshot.declaredNames.add(statement.name.text);
-  }
-}
-
-function indexTypeAliasDeclaration(statement, context) {
-  const { ts, fileName, packagePriority, snapshot } = context;
-  const name = statement.name?.text;
-  if (!name) return;
-  snapshot.declaredNames.add(name);
-  const literals = extractStringLiteralsFromUnion(ts, statement.type);
+  recordVariableDeclaredNames(ts, decl.name, snapshot);
+  if (!name || !init) return;
+  const literals = extractArrayLiteralsFromInit(ts, init);
   if (literals) {
     snapshot.unionOwners.push({
       name,
@@ -184,10 +276,84 @@ function indexTypeAliasDeclaration(statement, context) {
       unionKey: literals.join("|"),
     });
   }
+  for (const fieldKey of scalarIdFieldKeys(name)) {
+    snapshot.scalarIdSchemas.set(fieldKey, {
+      name,
+      fileName,
+      priority: packagePriority,
+    });
+  }
+  const objectFields = extractSchemaObjectFieldsFromInit(ts, init);
+  if (objectFields) {
+    pushExportedOwner(
+      snapshot,
+      { name, fileName, origin: "package", priority: packagePriority },
+      objectFields
+    );
+  }
+  for (const table of extractTableCatalogEntries(ts, init)) {
+    pushExportedOwner(
+      snapshot,
+      {
+        name: table.name,
+        fileName,
+        origin: "package",
+        priority: packagePriority,
+        kind: "table",
+      },
+      table.fields
+    );
+  }
+}
+
+function indexClassDeclaration(statement, exported, context) {
+  const { ts, snapshot } = context;
+  if (exported && statement.name && ts.isIdentifier(statement.name)) {
+    snapshot.declaredNames.add(statement.name.text);
+  }
+}
+
+function indexTypeAliasDeclaration(statement, exported, context) {
+  const { ts, fileName, packagePriority, snapshot } = context;
+  const name = statement.name?.text;
+  if (!name) return;
+  const literals = extractStringLiteralsFromUnion(ts, statement.type);
+  if (!exported) {
+    if (literals && literals.length >= 3) {
+      snapshot.unexportedUnions.push({
+        name,
+        fileName,
+        unionKey: literals.join("|"),
+      });
+    }
+    return;
+  }
+  snapshot.declaredNames.add(name);
+  if (literals) {
+    snapshot.unionOwners.push({
+      name,
+      fileName,
+      origin: "package",
+      priority: packagePriority,
+      literals,
+      unionKey: literals.join("|"),
+    });
+    return;
+  }
+  const fields = ts.isTypeLiteralNode(statement.type)
+    ? extractInterfaceOrLiteralFields(ts, statement.type.members)
+    : null;
+  if (fields) {
+    pushExportedOwner(
+      snapshot,
+      { name, fileName, origin: "package", priority: packagePriority },
+      fields
+    );
+  }
 }
 
 function indexStatement(statement, context) {
-  const { ts, snapshot } = context;
+  const { ts, fileName, packagePriority, snapshot } = context;
   if (ts.isExportDeclaration(statement)) {
     for (const element of statement.exportClause?.elements ?? []) {
       if (element.name?.text) {
@@ -206,17 +372,17 @@ function indexStatement(statement, context) {
     return;
   }
 
+  if (ts.isTypeAliasDeclaration(statement)) {
+    indexTypeAliasDeclaration(statement, exported, context);
+    return;
+  }
+
   if (ts.isClassDeclaration(statement)) {
     indexClassDeclaration(statement, exported, context);
     return;
   }
 
   if (!exported) return;
-
-  if (ts.isTypeAliasDeclaration(statement)) {
-    indexTypeAliasDeclaration(statement, context);
-    return;
-  }
 
   if (ts.isModuleDeclaration(statement) && statement.body) {
     if (ts.isModuleBlock(statement.body)) {
@@ -227,11 +393,25 @@ function indexStatement(statement, context) {
     return;
   }
 
-  if (
-    ts.isFunctionDeclaration(statement) ||
-    ts.isInterfaceDeclaration(statement) ||
-    ts.isEnumDeclaration(statement)
-  ) {
+  if (ts.isInterfaceDeclaration(statement) && statement.name) {
+    snapshot.declaredNames.add(statement.name.text);
+    const fields = extractInterfaceOrLiteralFields(ts, statement.members);
+    if (fields) {
+      pushExportedOwner(
+        snapshot,
+        {
+          name: statement.name.text,
+          fileName,
+          origin: "package",
+          priority: packagePriority,
+        },
+        fields
+      );
+    }
+    return;
+  }
+
+  if (ts.isFunctionDeclaration(statement) || ts.isEnumDeclaration(statement)) {
     if (statement.name && ts.isIdentifier(statement.name)) {
       snapshot.declaredNames.add(statement.name.text);
     }

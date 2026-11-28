@@ -237,9 +237,6 @@ const isIconOnlyInteractive = (node, icons) => {
   if (isIconSizeButton(renderElement)) {
     return true;
   }
-  if (isIconSizeButton(node)) {
-    return hasIconChild(node, icons);
-  }
   return hasIconChild(node, icons);
 };
 export default {

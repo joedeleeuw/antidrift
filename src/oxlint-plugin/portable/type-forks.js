@@ -23,10 +23,18 @@ import {
   unwrapOwnedCarrierType,
 } from "../shared/program-index.js";
 import {
-  getResolvedType,
-  getTypeServices,
-  resolvedPropertyShape,
-} from "../shared/type-services.js";
+  checkOmitTypeFork,
+  checkSubsetOrWidenedOwner,
+  checkUnexportedWorkspaceUnionFork,
+  checkWidenedEntityIdSchemaFields,
+  extractOmitClause,
+} from "./schema-fork-checks.js";
+import {
+  checkIndexedAccessProvenance,
+  checkOptionalNeverProperty,
+  checkTypeReferenceProvenance,
+} from "./type-provenance-checks.js";
+import { getResolvedType, getTypeServices } from "../shared/type-services.js";
 import { packageOwner } from "./package-owner.js";
 import {
   isRuleFile,
@@ -421,7 +429,9 @@ function reportMatchingUnionOwner(context, declaration, literals) {
       (literals.length >= 3 ||
         sharesIdentifierStem(declaration.id.name, candidate.name))
   );
-  if (!owner) return false;
+  if (!owner) {
+    return checkUnexportedWorkspaceUnionFork(context, declaration, literals);
+  }
   const subjectKind =
     declaration.type === "VariableDeclarator" ? "Schema" : "Type";
   context.report({
@@ -577,6 +587,7 @@ function checkRuntimeSchemaFork(node, context, state, reportedLocalUnion) {
     const name = declarator.id.name;
     checkParallelSidecarMaps(context, name, properties, declarator.id);
     checkShape(context, state, properties, declarator.id);
+    checkWidenedEntityIdSchemaFields(context, objectCall.shapeNode);
     const fieldNames = properties.map(staticPropertyKey);
     if (fieldNames.length > 0 && fieldNames.every(Boolean)) {
       const stem = redundantOwnerStem(name.replace(/Schema$/u, ""), fieldNames);
@@ -586,7 +597,11 @@ function checkRuntimeSchemaFork(node, context, state, reportedLocalUnion) {
           message: `Schema '${name}' prefixes all ${fieldNames.length} fields with '${stem}'; drop the redundant owner prefix from field names.`,
         });
       }
-      checkProgramOwner(context, declarator, fieldNames, state.fieldBlocks);
+      if (
+        !checkProgramOwner(context, declarator, fieldNames, state.fieldBlocks)
+      ) {
+        checkSubsetOrWidenedOwner(context, declarator, fieldNames);
+      }
     }
     return;
   }
@@ -611,132 +626,6 @@ function checkRuntimeSchemaFork(node, context, state, reportedLocalUnion) {
   }
   if (!prevName) {
     state.seenRuntimeUnions.set(unionKey, target.id.name);
-  }
-}
-
-function extractOmitClause(nodes) {
-  for (const node of nodes ?? []) {
-    const refName = node.typeName?.name ?? node.expression?.name;
-    const typeArgs = node.typeArguments?.params;
-    if (refName !== "Omit" || typeArgs?.length !== 2) continue;
-    const [baseType, keysType] = typeArgs;
-    let omittedKeys = null;
-    if (
-      keysType.type === "TSLiteralType" &&
-      typeof keysType.literal?.value === "string"
-    ) {
-      omittedKeys = [keysType.literal.value];
-    } else if (keysType.type === "TSUnionType") {
-      omittedKeys = extractUnionLiteralsFromTypes(keysType.types);
-    }
-    if (omittedKeys?.length) return { baseType, omittedKeys };
-  }
-  return null;
-}
-
-function isWidenedTypeMember(member) {
-  if (member?.optional) return true;
-  const ann = member?.typeAnnotation?.typeAnnotation;
-  return (
-    ann?.type === "TSUnionType" &&
-    ann.types.some((part) => ABSENT_TYPE_KINDS.has(part.type))
-  );
-}
-
-function localBaseMembers(baseType, typeDeclarations) {
-  if (
-    baseType?.type !== "TSTypeReference" ||
-    baseType.typeName?.type !== "Identifier"
-  ) {
-    return null;
-  }
-  const decl = typeDeclarations.get(baseType.typeName.name);
-  const members = decl?.body?.body ?? decl?.typeAnnotation?.members;
-  return Array.isArray(members) ? members : null;
-}
-
-function baseFieldIsStrict(baseMembers, baseShape, fieldName) {
-  if (baseMembers) {
-    const match = baseMembers.find(
-      (member) => staticPropertyKey(member) === fieldName
-    );
-    return Boolean(match && !isWidenedTypeMember(match));
-  }
-  return baseShape && baseShape.all.length > 0
-    ? baseShape.required.includes(fieldName)
-    : false;
-}
-
-function isOmitTypeRename(baseMembers, omittedKeys, addedMembers, sourceCode) {
-  if (!baseMembers || addedMembers.length !== omittedKeys.length) return false;
-  const addedNames = addedMembers.map(staticPropertyKey);
-  if (
-    !addedNames.every(Boolean) ||
-    omittedKeys.some((key) => addedNames.includes(key))
-  ) {
-    return false;
-  }
-  const baseTexts = new Map(
-    baseMembers.flatMap((member) => {
-      const key = staticPropertyKey(member);
-      const ann = member.typeAnnotation?.typeAnnotation;
-      return key && ann ? [[key, sourceCode.getText(ann).trim()]] : [];
-    })
-  );
-  const addedTexts = new Set(
-    addedMembers.flatMap((member) => {
-      const ann = member.typeAnnotation?.typeAnnotation;
-      return ann ? [sourceCode.getText(ann).trim()] : [];
-    })
-  );
-  return omittedKeys.every(
-    (key) => baseTexts.has(key) && addedTexts.has(baseTexts.get(key))
-  );
-}
-
-function checkOmitTypeFork(
-  declaration,
-  omitNodes,
-  addedMembers,
-  state,
-  context
-) {
-  const omitClause = extractOmitClause(omitNodes);
-  if (
-    !omitClause ||
-    !Array.isArray(addedMembers) ||
-    addedMembers.length === 0
-  ) {
-    return;
-  }
-  const { baseType, omittedKeys } = omitClause;
-  const baseMembers = localBaseMembers(baseType, state.typeDeclarations);
-  if (
-    isOmitTypeRename(baseMembers, omittedKeys, addedMembers, context.sourceCode)
-  ) {
-    context.report({
-      node: declaration.id,
-      message:
-        "Type omits and renames fields from its base contract; share a base type or transform at the boundary.",
-    });
-    return;
-  }
-  const baseShape = baseMembers
-    ? null
-    : resolvedPropertyShape(baseType, context.sourceCode);
-  for (const member of addedMembers) {
-    const fieldName = staticPropertyKey(member);
-    if (
-      fieldName &&
-      omittedKeys.includes(fieldName) &&
-      isWidenedTypeMember(member) &&
-      baseFieldIsStrict(baseMembers, baseShape, fieldName)
-    ) {
-      context.report({
-        node: member,
-        message: `Type '${declaration.id.name}' omits and widens existing field '${fieldName}' to optional/nullable; keep the canonical contract strict or declare an explicit wire type at the boundary.`,
-      });
-    }
   }
 }
 
@@ -774,7 +663,9 @@ function checkTypeDeclaration(context, state, declaration, members) {
       message: `Type '${name}' prefixes all ${fieldNames.length} fields with '${stem}'; drop the redundant owner prefix from field names.`,
     });
   }
-  checkProgramOwner(context, declaration, fieldNames, state.fieldBlocks);
+  if (!checkProgramOwner(context, declaration, fieldNames, state.fieldBlocks)) {
+    checkSubsetOrWidenedOwner(context, declaration, fieldNames);
+  }
 }
 
 function recordConstantLiteral(node, literalCounts) {
@@ -916,6 +807,15 @@ function typeShapeVisitors(context, state, ownedUnionVisitors) {
     },
     TSTypeLiteral(node) {
       checkInlineTypeLiteral(node, context, state);
+    },
+    TSPropertySignature(node) {
+      checkOptionalNeverProperty(node, context);
+    },
+    TSTypeReference(node) {
+      checkTypeReferenceProvenance(node, context);
+    },
+    TSIndexedAccessType(node) {
+      checkIndexedAccessProvenance(node, context);
     },
     TSEnumDeclaration(node) {
       checkProgramUnionOwner(context, node);

@@ -8,6 +8,7 @@ import {
   requireConvexReturnValidatorRule,
 } from "./portable/convex-and-sql.js";
 import docsSourcePolicyRule from "./portable/docs-source-policy.js";
+import enforceLayerDirectionRule from "./portable/enforce-layer-direction.js";
 import {
   noArgumentMutationSideEffectRule,
   noClosedStringParameterRule,
@@ -20,6 +21,7 @@ import noAdhocLoaderRule from "./portable/no-adhoc-loader.js";
 import noAmbientHotkeyFormatRule from "./portable/no-ambient-hotkey-format.js";
 import noAnemicErrorsRule from "./portable/no-anemic-errors.js";
 import noAsyncArrayMethodRule from "./portable/no-async-array-method.js";
+import noAsyncIoHazardRule from "./portable/no-async-io-hazard.js";
 import noAuthTokenInWebStorageRule from "./portable/no-auth-token-in-web-storage.js";
 import noAwaitedBuilderUnionRule from "./portable/no-awaited-builder-union.js";
 import noBunApiInSharedRule from "./portable/no-bun-api-in-shared.js";
@@ -43,25 +45,26 @@ import noRawTouchablesRule from "./portable/no-raw-touchables.js";
 import noRedactedLogAttributeKeyRule from "./portable/no-redacted-log-attribute-key.js";
 import noRelativeCrossPackageImportsRule from "./portable/no-relative-cross-package-imports.js";
 import noStaticDevtoolsImportRule from "./portable/no-static-devtools-import.js";
+import noTimingSafeEqualLengthOracleRule from "./portable/no-timing-safe-equal-length-oracle.js";
 import noTodoWithoutIssueRule from "./portable/no-todo-without-issue.js";
 import noTutorialCommentsRule from "./portable/no-tutorial-comments.js";
 import noUnboundWidgetCaptureRule from "./portable/no-unbound-widget-capture.js";
+import noUnboundedOrUnindexedSqlRule from "./portable/no-unbounded-or-unindexed-sql.js";
 import noUnformattedNumberRule from "./portable/no-unformatted-number.js";
 import noUnlistedExternalImportsRule from "./portable/no-unlisted-external-imports.js";
 import noUnsafeInnerHtmlRule from "./portable/no-unsafe-inner-html.js";
 import noUnsanitizedHrefRule from "./portable/no-unsanitized-href.js";
 import noVagueNamesRule from "./portable/no-vague-names.js";
 import optionalInputEarnsOptionalityRule from "./portable/optional-input-earns-optionality.js";
-import {
-  noQueryEnvelopeLeakRule,
-  noQueryJoinOrTreeReshapeRule,
-} from "./portable/query-join-checks.js";
+import { noQueryEnvelopeLeakRule } from "./portable/no-query-envelope-leak.js";
+import { noQueryJoinOrTreeReshapeRule } from "./portable/query-join-checks.js";
 import {
   noExternalDecodeInTsxRule,
   noHooklessUseFunctionRule,
   noImpureRenderCallRule,
 } from "./portable/react-render-hygiene.js";
 import requireAuthzCheckRule from "./portable/require-authz-check.js";
+import requireBoundedBodyReadRule from "./portable/require-bounded-body-read.js";
 import requireDetachedLabelShapeRule from "./portable/require-detached-label-shape.js";
 import requireDirOnRenderedNameRule from "./portable/require-dir-on-rendered-name.js";
 import requireExhaustivePanicRule from "./portable/require-exhaustive-panic.js";
@@ -139,6 +142,7 @@ function withRuleScope(rule) {
 const rawRules = {
   "confine-owner": confineOwnerRule,
   "docs-source-policy": docsSourcePolicyRule,
+  "enforce-layer-direction": enforceLayerDirectionRule,
   "icon-button-requires-tooltip": iconButtonRequiresTooltipRule,
   "no-adhoc-loader": noAdhocLoaderRule,
   "no-ambient-hotkey-format": noAmbientHotkeyFormatRule,
@@ -147,6 +151,7 @@ const rawRules = {
   "no-appeasement-erasure": noAppeasementErasureRule,
   "no-argument-mutation-side-effect": noArgumentMutationSideEffectRule,
   "no-async-array-method": noAsyncArrayMethodRule,
+  "no-async-io-hazard": noAsyncIoHazardRule,
   "no-auth-token-in-web-storage": noAuthTokenInWebStorageRule,
   "no-awaited-builder-union": noAwaitedBuilderUnionRule,
   "no-branch-tree": noBranchTreeRule,
@@ -195,9 +200,11 @@ const rawRules = {
   "no-sql-string-concat": noSqlStringConcatRule,
   "no-static-devtools-import": noStaticDevtoolsImportRule,
   "no-structural-type-fork": noStructuralTypeForkRule,
+  "no-timing-safe-equal-length-oracle": noTimingSafeEqualLengthOracleRule,
   "no-todo-without-issue": noTodoWithoutIssueRule,
   "no-tutorial-comments": noTutorialCommentsRule,
   "no-unbound-widget-capture": noUnboundWidgetCaptureRule,
+  "no-unbounded-or-unindexed-sql": noUnboundedOrUnindexedSqlRule,
   "no-underchecked-type-predicate": noUndercheckedTypePredicateRule,
   "no-unformatted-number": noUnformattedNumberRule,
   "no-unlisted-external-imports": noUnlistedExternalImportsRule,
@@ -209,6 +216,7 @@ const rawRules = {
   "optional-input-earns-optionality": optionalInputEarnsOptionalityRule,
   "react-max-component-props": reactMaxComponentPropsRule,
   "require-authz-check": requireAuthzCheckRule,
+  "require-bounded-body-read": requireBoundedBodyReadRule,
   "require-convex-return-validator": requireConvexReturnValidatorRule,
   "require-detached-label-shape": requireDetachedLabelShapeRule,
   "require-dir-on-rendered-name": requireDirOnRenderedNameRule,

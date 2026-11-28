@@ -10,18 +10,45 @@ const unwrapReadonlyType = (typeNode) => {
   }
   return typeNode;
 };
-const isPartialRecordType = (typeNode) => {
+const isBroadEntryType = (typeNode) => {
+  const unwrapped = unwrapReadonlyType(typeNode);
+  if (!unwrapped) return false;
+  if (
+    unwrapped.type === "TSUnknownKeyword" ||
+    unwrapped.type === "TSAnyKeyword" ||
+    unwrapped.type === "TSObjectKeyword"
+  ) {
+    return true;
+  }
+  return unwrapped.type === "TSTypeLiteral" && unwrapped.members.length === 0;
+};
+
+const classifyRecordSatisfies = (typeNode) => {
   const outer = unwrapReadonlyType(typeNode);
   if (
-    outer?.type !== "TSTypeReference" ||
-    !isIdentifier(outer.typeName, "Partial")
+    outer?.type === "TSTypeReference" &&
+    isIdentifier(outer.typeName, "Partial")
   ) {
-    return false;
+    const inner = unwrapReadonlyType(
+      outer.typeArguments?.params?.at(0) ?? null
+    );
+    if (
+      inner?.type === "TSTypeReference" &&
+      isIdentifier(inner.typeName, "Record")
+    ) {
+      return "noPartialRecordSatisfies";
+    }
   }
-  const inner = unwrapReadonlyType(outer.typeArguments?.params?.at(0) ?? null);
-  return (
-    inner?.type === "TSTypeReference" && isIdentifier(inner.typeName, "Record")
-  );
+  if (
+    outer?.type === "TSTypeReference" &&
+    isIdentifier(outer.typeName, "Record")
+  ) {
+    const typeArguments = outer.typeArguments?.params ?? [];
+    if (typeArguments.length === 2 && isBroadEntryType(typeArguments[1])) {
+      return "noBroadValueRecordSatisfies";
+    }
+  }
+  return null;
 };
 const isObjectLiteralExpression = (node) => {
   if (node?.type === "ObjectExpression") {
@@ -55,6 +82,8 @@ export default {
         "record total (explicit 'none'/false/null per member), narrow the " +
         "key union, or add an eslint-disable naming what absence means " +
         "for genuinely sparse data.",
+      noBroadValueRecordSatisfies:
+        "Don't pin an object literal with `satisfies Record<K, unknown | any | object | {}>` — an erased value type hides malformed entries; specify the concrete entry contract.",
     },
   },
   create(context) {
@@ -62,13 +91,12 @@ export default {
 
     return {
       TSSatisfiesExpression(node) {
-        if (!isPartialRecordType(node.typeAnnotation)) {
-          return;
-        }
         if (!isObjectLiteralExpression(node.expression)) {
           return;
         }
-        context.report({ node, messageId: "noPartialRecordSatisfies" });
+        const messageId = classifyRecordSatisfies(node.typeAnnotation);
+        if (!messageId) return;
+        context.report({ node, messageId });
       },
     };
   },

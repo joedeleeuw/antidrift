@@ -626,6 +626,53 @@ function checkParameterBags(node, typeDeclarations, context) {
   }
 }
 
+const GENERIC_ITEM_PROP_RE = /^(?:value|item|option|row|entry)$/u;
+const NON_CONTRACT_JSX_ATTR_RE = /^(?:key|ref|extraData|testID|data-|aria-)/u;
+const SCALAR_COLLECTION_METRIC_RE = /^(?:length|size)$/u;
+
+function checkParentAndSliceJsxProps(openingNode, context) {
+  const attrs = (openingNode.attributes ?? []).filter(
+    (attr) =>
+      attr.type === "JSXAttribute" &&
+      attr.name?.type === "JSXIdentifier" &&
+      !NON_CONTRACT_JSX_ATTR_RE.test(attr.name.name) &&
+      attr.value?.type === "JSXExpressionContainer"
+  );
+  if (attrs.length < 2) return;
+  const wholeRefs = new Map();
+  for (const attr of attrs) {
+    const expr = unwrapExpression(attr.value.expression);
+    if (expr?.type === "Identifier") {
+      wholeRefs.set(expr.name, attr.name.name);
+    }
+  }
+  if (wholeRefs.size === 0) return;
+  for (const attr of attrs) {
+    const expr = unwrapExpression(attr.value.expression);
+    if (
+      expr?.type !== "MemberExpression" ||
+      expr.computed ||
+      expr.object?.type !== "Identifier" ||
+      expr.property?.type !== "Identifier" ||
+      SCALAR_COLLECTION_METRIC_RE.test(expr.property.name)
+    ) {
+      continue;
+    }
+    const wholeProp = wholeRefs.get(expr.object.name);
+    if (!wholeProp) continue;
+    if (
+      GENERIC_ITEM_PROP_RE.test(wholeProp) &&
+      attr.name.name !== expr.property.name
+    ) {
+      continue;
+    }
+    context.report({
+      node: attr,
+      message: `JSX element passes both whole '${expr.object.name}' (as '${wholeProp}') and its slice '${expr.object.name}.${expr.property.name}' (as '${attr.name.name}'); pass either the narrow slice props or the single owner object.`,
+    });
+  }
+}
+
 export function passThroughVisitors(context) {
   const sourceCode = context.sourceCode;
   const typeDeclarations = new Map();
@@ -675,6 +722,9 @@ export function passThroughVisitors(context) {
     ArrowFunctionExpression: checkFunction,
     CallExpression(node) {
       if (!isTest) checkMutatorClosures(node, context);
+    },
+    JSXOpeningElement(node) {
+      if (!isTest) checkParentAndSliceJsxProps(node, context);
     },
   };
 }

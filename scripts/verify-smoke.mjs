@@ -21,6 +21,7 @@ import {
   typedRuleNames,
   typedRules,
 } from "../src/index.js";
+import { runAlgebraicRulesSmoke } from "./algebraic-rules-smoke.mjs";
 import { runPackedConsumerSmoke } from "./packed-consumer-smoke.mjs";
 import {
   badSource,
@@ -32,7 +33,7 @@ import { runTypedEslintSmoke } from "./typed-eslint-smoke.mjs";
 import { runVagueNamesSmoke } from "./vague-names-smoke.mjs";
 
 const repoRoot = resolve(import.meta.dirname, "..");
-const expectedRuleCount = 83;
+const expectedRuleCount = 88;
 
 assert.equal(antidriftPlugin.meta.name, "antidrift");
 const ruleNames = Object.keys(rules);
@@ -42,9 +43,9 @@ assert.equal(
   `Expected ${expectedRuleCount} rules, got ${ruleNames.length}`
 );
 assert.equal(Object.keys(recommendedRules).length, expectedRuleCount);
-assert.equal(typedRuleNames.length, 21);
-assert.equal(Object.keys(typedRules).length, 21);
-assert.equal(Object.keys(astOnlyRules).length, 62);
+assert.equal(typedRuleNames.length, 23);
+assert.equal(Object.keys(typedRules).length, 23);
+assert.equal(Object.keys(astOnlyRules).length, 65);
 assert.equal(
   Object.keys(typedRules).length + Object.keys(astOnlyRules).length,
   expectedRuleCount
@@ -239,6 +240,12 @@ try {
   }
 
   await runVagueNamesSmoke({ workDir, oxlintBin, oxlintConfigFile, eslint });
+  await runAlgebraicRulesSmoke({
+    workDir,
+    repoRoot,
+    oxlintBin,
+    oxlintConfigFile,
+  });
 
   await runTypedEslintSmoke({
     workDir,

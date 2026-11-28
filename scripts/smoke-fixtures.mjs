@@ -636,7 +636,7 @@ export function useReadySnapshot(subscribe: () => () => void) {
   return useSyncExternalStore(subscribe, getStableSnapshot);
 }
 
-const InputSchema = z.object({ id: z.string(), secret: z.string() });
+const InputSchema = z.strictObject({ id: z.string(), secret: z.string() });
 const PublicSchema = z.object({ id: z.string() });
 export const ProjectedSchema = InputSchema.transform((row) => ({
   id: row.id,

@@ -1,5 +1,5 @@
 import { isRuleFile, scopeProperties } from "../shared/rule-scope.js";
-import { findVariable } from "../shared/scope.js";
+import { constInitializer, findVariable } from "../shared/scope.js";
 import {
   getImportedName,
   getPropertyName,
@@ -71,6 +71,55 @@ const isQueryFnFunction = (queryFunction) => {
   const property = skipWrapperAncestors(queryFunction.parent);
   return isQueryFnProperty(property);
 };
+const isAbortSignalType = (typeNode) => {
+  if (!typeNode) return false;
+  if (typeNode.type === "TSTypeReference") {
+    return isIdentifier(typeNode.typeName, "AbortSignal");
+  }
+  if (typeNode.type === "TSUnionType") {
+    return typeNode.types.some(isAbortSignalType);
+  }
+  return false;
+};
+
+const extractSignalBinding = (parameter) => {
+  const unwrapped =
+    parameter?.type === "AssignmentPattern" ? parameter.left : parameter;
+  if (!unwrapped) return null;
+  if (unwrapped.type === "Identifier") {
+    const ann = unwrapped.typeAnnotation?.typeAnnotation;
+    return isAbortSignalType(ann) ? unwrapped.name : null;
+  }
+  if (unwrapped.type !== "ObjectPattern") return null;
+  const signalProperty = unwrapped.properties.find(
+    (property) =>
+      property?.type === "Property" &&
+      getPropertyName(property.key) === "signal"
+  );
+  const expression = unwrapTS(signalProperty?.value);
+  if (expression?.type === "Identifier") return expression.name;
+  if (expression?.type === "AssignmentPattern") {
+    const left = unwrapTS(expression.left);
+    return left?.type === "Identifier" ? left.name : null;
+  }
+  return null;
+};
+
+const anySignalParamBinding = (fnNode) => {
+  for (const parameter of fnNode?.params ?? []) {
+    const name = extractSignalBinding(parameter);
+    if (name !== null) return name;
+  }
+  return null;
+};
+
+const fetchInitIsOpaque = (node) => {
+  const init = unwrapTS(node.arguments?.at(1));
+  if (!init) return false;
+  if (init.type !== "ObjectExpression") return true;
+  return init.properties.some((prop) => prop.type === "SpreadElement");
+};
+
 const signalBindingName = (queryFunction) => {
   const firstParam = queryFunction.params?.at(0);
   if (firstParam?.type !== "ObjectPattern") {
@@ -121,19 +170,41 @@ const isEdenApiCallee = (callee, isEdenApiRoot) => {
   }
   return isEdenApiRoot(rootIdentifier(unwrapped.object));
 };
-const containsSignalIdentifier = (node, bindingName) => {
+const containsSignalIdentifier = (
+  node,
+  bindingName,
+  sourceCode = null,
+  depth = 0
+) => {
   const unwrapped = unwrapTS(node);
-  if (!unwrapped || typeof unwrapped.type !== "string") {
+  if (!unwrapped || typeof unwrapped.type !== "string" || depth > 4) {
     return false;
   }
   if (isIdentifier(unwrapped, bindingName)) {
     return true;
   }
+  if (unwrapped.type === "Identifier" && sourceCode) {
+    const init = constInitializer(sourceCode, unwrapped);
+    if (init) {
+      return containsSignalIdentifier(init, bindingName, sourceCode, depth + 1);
+    }
+    return false;
+  }
   if (unwrapped.type === "MemberExpression" && !unwrapped.computed) {
-    return containsSignalIdentifier(unwrapped.object, bindingName);
+    return containsSignalIdentifier(
+      unwrapped.object,
+      bindingName,
+      sourceCode,
+      depth
+    );
   }
   if (unwrapped.type === "Property" && !unwrapped.computed) {
-    return containsSignalIdentifier(unwrapped.value, bindingName);
+    return containsSignalIdentifier(
+      unwrapped.value,
+      bindingName,
+      sourceCode,
+      depth
+    );
   }
   return Object.entries(unwrapped).some(([key, expression]) => {
     if (key === "parent") {
@@ -141,10 +212,10 @@ const containsSignalIdentifier = (node, bindingName) => {
     }
     if (Array.isArray(expression)) {
       return expression.some((child) =>
-        containsSignalIdentifier(child, bindingName)
+        containsSignalIdentifier(child, bindingName, sourceCode, depth)
       );
     }
-    return containsSignalIdentifier(expression, bindingName);
+    return containsSignalIdentifier(expression, bindingName, sourceCode, depth);
   });
 };
 const objectPropertyExpression = (node, name) => {
@@ -158,14 +229,15 @@ const objectPropertyExpression = (node, name) => {
   );
   return property?.value ?? null;
 };
-const callThreadsSignal = ({ bindingName, kind, node }) => {
+const callThreadsSignal = ({ bindingName, kind, node, sourceCode = null }) => {
   const call = isAstNode(node) && node.type === "CallExpression" ? node : null;
   const argumentsList =
     call !== null && Array.isArray(call.arguments) ? call.arguments : [];
   if (kind === "fetch") {
     return containsSignalIdentifier(
       objectPropertyExpression(argumentsList.at(1), "signal"),
-      bindingName
+      bindingName,
+      sourceCode
     );
   }
   return argumentsList.some((argument) =>
@@ -174,7 +246,8 @@ const callThreadsSignal = ({ bindingName, kind, node }) => {
         objectPropertyExpression(argument, "fetch"),
         "signal"
       ),
-      bindingName
+      bindingName,
+      sourceCode
     )
   );
 };
@@ -286,7 +359,12 @@ class QuerySignalAnalysis {
     const bindingName = signalBindingName(owner);
     if (
       bindingName !== null &&
-      callThreadsSignal({ bindingName, kind, node })
+      callThreadsSignal({
+        bindingName,
+        kind,
+        node,
+        sourceCode: this.context.sourceCode,
+      })
     ) {
       return;
     }
@@ -302,17 +380,35 @@ class QuerySignalAnalysis {
       }
     }
     for (const { kind, node, owner } of this.networkCalls) {
-      if (!queryFunctions.has(owner)) {
+      if (queryFunctions.has(owner)) {
+        const bindingName = signalBindingName(owner);
+        if (
+          bindingName !== null &&
+          callThreadsSignal({
+            bindingName,
+            kind,
+            node,
+            sourceCode: this.context.sourceCode,
+          })
+        ) {
+          continue;
+        }
+        this.context.report({ node, messageId: "missingQuerySignal" });
         continue;
       }
-      const bindingName = signalBindingName(owner);
+      if (kind !== "fetch" || fetchInitIsOpaque(node)) continue;
+      const bindingName = anySignalParamBinding(owner);
       if (
         bindingName !== null &&
-        callThreadsSignal({ bindingName, kind, node })
+        !callThreadsSignal({
+          bindingName,
+          kind,
+          node,
+          sourceCode: this.context.sourceCode,
+        })
       ) {
-        continue;
+        this.context.report({ node, messageId: "unthreadedSignal" });
       }
-      this.context.report({ node, messageId: "missingQuerySignal" });
     }
   };
 
@@ -343,6 +439,10 @@ export default {
         "pass it through (`fetch(url, { signal })` or Eden's " +
         "`{ fetch: { signal } }`), or a superseded call can still resolve " +
         "and apply stale data after a newer one wins.",
+      unthreadedSignal:
+        "Function receives an AbortSignal parameter (`signal`) but calls " +
+        "`fetch` without forwarding it (`fetch(url, { signal })`), leaving " +
+        "in-flight network requests uncancelable.",
     },
   },
   create(context) {

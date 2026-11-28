@@ -140,25 +140,79 @@ function canonicalReplacementName(name, sourceCode) {
   return null;
 }
 
-function createNameVisitors(context) {
-  function check(node) {
-    if (
-      node?.type === "Identifier" &&
-      (REMOVAL_VOCABULARY.test(node.name) ||
-        (RETIREMENT_VOCABULARY.test(node.name) &&
-          splitIdentifierWords(node.name).some((word) =>
-            word.startsWith("retired")
-          )) ||
-        (COMPATIBILITY_TERM.test(node.name) && REMOVAL_ROLE.test(node.name)))
-    ) {
-      const canonical = canonicalReplacementName(node.name, context.sourceCode);
-      context.report({
-        node,
-        messageId: canonical ? "compatNameWithCanonical" : "compatName",
-        data: canonical ? { name: node.name, canonical } : { name: node.name },
-      });
+const VERSION_SUFFIX_RE = /^([A-Za-z][A-Za-z0-9_]*?)(?:_?[Vv]([2-9]))$/u;
+const STANDARD_VERSION_TOKEN_RE =
+  /(?:ipv[46]|uuidv[1-8]|http[123]|oauth2|sha\d+|tls\d+|es\d+|utf\d+|h26[45]|av1|vp[89])$/iu;
+
+function collectLocalDeclaredNames(programNode) {
+  const names = new Set();
+  for (const stmt of programNode.body ?? []) {
+    const decl =
+      stmt.type === "ExportNamedDeclaration" ||
+      stmt.type === "ExportDefaultDeclaration"
+        ? stmt.declaration
+        : stmt;
+    if (!decl) continue;
+    if (decl.id?.type === "Identifier") names.add(decl.id.name);
+    if (decl.type === "VariableDeclaration") {
+      for (const declarator of decl.declarations) {
+        if (declarator.id?.type === "Identifier") names.add(declarator.id.name);
+      }
     }
   }
+  return names;
+}
+
+function reportForbiddenIdentifier(node, localNames, context) {
+  if (node?.type !== "Identifier") return;
+  if (
+    REMOVAL_VOCABULARY.test(node.name) ||
+    (RETIREMENT_VOCABULARY.test(node.name) &&
+      splitIdentifierWords(node.name).some((word) =>
+        word.startsWith("retired")
+      )) ||
+    (COMPATIBILITY_TERM.test(node.name) && REMOVAL_ROLE.test(node.name))
+  ) {
+    const canonical = canonicalReplacementName(node.name, context.sourceCode);
+    context.report({
+      node,
+      messageId: canonical ? "compatNameWithCanonical" : "compatName",
+      data: canonical ? { name: node.name, canonical } : { name: node.name },
+    });
+    return;
+  }
+  const sibling = versionedSiblingCanonical(
+    node.name,
+    context.sourceCode,
+    localNames
+  );
+  if (sibling) {
+    context.report({
+      node,
+      messageId: "compatNameWithCanonical",
+      data: { name: node.name, canonical: sibling },
+    });
+  }
+}
+
+function versionedSiblingCanonical(name, sourceCode, localNames) {
+  if (STANDARD_VERSION_TOKEN_RE.test(name)) return null;
+  const match = VERSION_SUFFIX_RE.exec(name);
+  if (!match) return null;
+  const base = match[1];
+  if (base.length < 3) return null;
+  const index = getProgramIndex(sourceCode);
+  const hasName = (candidate) =>
+    localNames.has(candidate) || Boolean(index?.declaredNames.has(candidate));
+  for (const candidate of [base, `${base}V1`, `${base}_V1`, `${base}_v1`]) {
+    if (hasName(candidate)) return candidate;
+  }
+  return null;
+}
+
+function createNameVisitors(context) {
+  let localNames = new Set();
+  const check = (node) => reportForbiddenIdentifier(node, localNames, context);
   function checkPattern(pattern) {
     for (const identifier of patternIdentifiers(pattern)) check(identifier);
   }
@@ -170,6 +224,9 @@ function createNameVisitors(context) {
     if (!node.computed) check(node.key);
   }
   return {
+    Program(node) {
+      localNames = collectLocalDeclaredNames(node);
+    },
     FunctionDeclaration: checkFunction,
     FunctionExpression: checkFunction,
     ArrowFunctionExpression: checkFunction,

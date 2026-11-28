@@ -67,6 +67,7 @@
     "lint": "oxlint -c oxlint.config.mts src scripts oxlint.config.mts",
     "fallow": "fallow dead-code && fallow dupes --fail-on-issues",
     "smoke": "node scripts/verify-smoke.mjs",
+    "corpus": "node scripts/corpus-rates.mjs",
     "check": "pnpm typecheck && pnpm lint && pnpm fallow && pnpm smoke",
     "prepare": "simple-git-hooks"
   },

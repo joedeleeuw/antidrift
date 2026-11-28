@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, extname, isAbsolute, join, resolve } from "node:path";
 
 const SOURCE_EXTENSIONS = [
@@ -262,6 +262,112 @@ function probeSourceFile(basePath) {
   return null;
 }
 
+const workspacePackagesCache = new Map();
+
+function findWorkspaceRoot(startDir) {
+  let currentDir = startDir;
+  for (let depth = 0; depth < 8; depth += 1) {
+    if (
+      existsSync(join(currentDir, "pnpm-workspace.yaml")) ||
+      existsSync(join(currentDir, "packages"))
+    ) {
+      return currentDir;
+    }
+    const parentDir = dirname(currentDir);
+    if (parentDir === currentDir) break;
+    currentDir = parentDir;
+  }
+  return null;
+}
+
+function loadWorkspacePackages(workspaceRoot) {
+  if (workspacePackagesCache.has(workspaceRoot)) {
+    return workspacePackagesCache.get(workspaceRoot);
+  }
+  const packageMap = new Map();
+  const packagesDir = join(workspaceRoot, "packages");
+  if (existsSync(packagesDir)) {
+    for (const entry of readdirSync(packagesDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const pkgDir = join(packagesDir, entry.name);
+      const manifestPath = join(pkgDir, "package.json");
+      if (!existsSync(manifestPath)) continue;
+      try {
+        const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+        if (typeof manifest.name === "string") {
+          packageMap.set(manifest.name, { dir: pkgDir, manifest });
+        }
+      } catch {
+        continue;
+      }
+    }
+  }
+  workspacePackagesCache.set(workspaceRoot, packageMap);
+  return packageMap;
+}
+
+function resolvePackageExportTarget(exportTarget, subpath) {
+  if (typeof exportTarget === "string") {
+    return exportTarget.replaceAll("*", () => subpath);
+  }
+  if (exportTarget && typeof exportTarget === "object") {
+    for (const key of ["types", "import", "default", "source"]) {
+      const target = resolvePackageExportTarget(exportTarget[key], subpath);
+      if (target) return target;
+    }
+  }
+  return null;
+}
+
+function matchWildcardExport(exportsMap, dir, normalizedKey) {
+  for (const [pattern, target] of Object.entries(exportsMap)) {
+    if (!pattern.includes("*")) continue;
+    const [prefix, suffix] = pattern.split("*");
+    if (!normalizedKey.startsWith(prefix) || !normalizedKey.endsWith(suffix)) {
+      continue;
+    }
+    const wildcard = normalizedKey.slice(
+      prefix.length,
+      normalizedKey.length - suffix.length
+    );
+    const mapped = resolvePackageExportTarget(target, wildcard);
+    const probed = mapped ? probeSourceFile(join(dir, mapped)) : null;
+    if (probed) return probed;
+  }
+  return null;
+}
+
+function resolveFromExportsMap(exportsMap, dir, subpath) {
+  if (!exportsMap || typeof exportsMap !== "object") return null;
+  const exactKey = subpath ? `./${subpath}` : ".";
+  const direct = resolvePackageExportTarget(exportsMap[exactKey], "");
+  if (direct) {
+    const probed = probeSourceFile(join(dir, direct));
+    if (probed) return probed;
+  }
+  return matchWildcardExport(exportsMap, dir, exactKey);
+}
+
+function resolveWorkspacePackageSpecifier(fromDir, specifier) {
+  const workspaceRoot = findWorkspaceRoot(fromDir);
+  if (!workspaceRoot) return null;
+  const packageMap = loadWorkspacePackages(workspaceRoot);
+  for (const [pkgName, { dir, manifest }] of packageMap) {
+    if (specifier !== pkgName && !specifier.startsWith(`${pkgName}/`)) continue;
+    const subpath =
+      specifier === pkgName ? "" : specifier.slice(pkgName.length + 1);
+    const exported = resolveFromExportsMap(manifest.exports, dir, subpath);
+    if (exported) return exported;
+    const fallback = subpath
+      ? (probeSourceFile(join(dir, "src", subpath)) ??
+        probeSourceFile(join(dir, subpath)))
+      : (probeSourceFile(join(dir, "src/index")) ??
+        probeSourceFile(join(dir, "index")));
+    if (fallback) return fallback;
+  }
+  return null;
+}
+
 function resolveSpecifierPath(filename, specifier) {
   const fromDir = dirname(filename);
   if (specifier.startsWith(".")) {
@@ -286,8 +392,9 @@ function resolveSpecifierPath(filename, specifier) {
       if (parentDir === currentDir) break;
       currentDir = parentDir;
     }
+    return null;
   }
-  return null;
+  return resolveWorkspacePackageSpecifier(fromDir, specifier);
 }
 
 export function importedArrays(filename, specifier, cache) {

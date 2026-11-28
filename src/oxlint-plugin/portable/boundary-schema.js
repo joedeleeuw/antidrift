@@ -7,13 +7,17 @@ import {
   isPassedToDecoder,
   isRawDeserializeCall,
   RAW_DESERIALIZE_CAST_MESSAGE,
-  resolveTauriIpcMethod,
 } from "./boundary-decode-checks.js";
 import {
   checkCatchClauseSchemaDecode,
   checkUncheckedSplitNumericCoercion,
   checkUnvalidatedSchemaHole,
 } from "./boundary-schema-hole-checks.js";
+import {
+  checkConflatedDeserializeAndDecode,
+  checkImplicitStripObjectSchema,
+  checkUntrustedBoundaryTypeArguments,
+} from "./boundary-type-arg-checks.js";
 import { isRuleFile, scopeProperties } from "../shared/rule-scope.js";
 import { resolveSchemaBuilderCall } from "../shared/runtime-schema-libraries.js";
 import {
@@ -193,26 +197,13 @@ function isGeneratedIpcTypeNode(typeNode, sourceCode) {
   );
 }
 
-function checkTauriIpcTypeArguments(node, context) {
-  const sourceCode = context.sourceCode;
-  const method = resolveTauriIpcMethod(node, sourceCode);
-  if (!method) return;
-  const typeArgs = node.typeArguments ?? node.typeParameters;
-  const firstArg = typeArgs?.params?.[0];
-  if (
-    !firstArg ||
-    firstArg.type === "TSVoidKeyword" ||
-    firstArg.type === "TSNeverKeyword" ||
-    isUnknownPreservingAssertionType(firstArg) ||
-    isPassedToDecoder(node, sourceCode) ||
-    isGeneratedIpcTypeNode(firstArg, sourceCode)
-  ) {
-    return;
-  }
-  context.report({
-    node: typeArgs,
-    message: `Do not pass an unvalidated type argument to Tauri '${method}<...>(...)'; decode the IPC payload at the boundary with a schema validator or use generated bindings.`,
-  });
+function checkBoundaryTypeArgs(node, context) {
+  checkUntrustedBoundaryTypeArguments(
+    node,
+    context,
+    isUnknownPreservingAssertionType,
+    isGeneratedIpcTypeNode
+  );
 }
 
 function isUnknownPreservingReturnType(typeNode, sourceCode, seen = new Set()) {
@@ -360,6 +351,7 @@ export const unknownInputMustBeDecodedRule = {
         properties: {
           ...scopeProperties,
           defensiveShapeProbeThreshold: { type: "number" },
+          requireExplicitObjectKeyPolicy: { type: "boolean" },
         },
         additionalProperties: false,
       },
@@ -370,6 +362,8 @@ export const unknownInputMustBeDecodedRule = {
     const reportedObjects = new WeakSet();
     const probeThreshold =
       context.options[0]?.defensiveShapeProbeThreshold ?? 2;
+    const requireExplicitPolicy =
+      context.options[0]?.requireExplicitObjectKeyPolicy === true;
     const checkFunction = (node) =>
       checkUnknownFunction(node, context, probeThreshold);
     const checkAssertion = (node) =>
@@ -382,8 +376,12 @@ export const unknownInputMustBeDecodedRule = {
         checkSchemaCatch(node, reportedObjects, context);
         checkCatchClauseSchemaDecode(node, context);
         checkUnvalidatedSchemaHole(node, context);
+        checkImplicitStripObjectSchema(node, context, requireExplicitPolicy);
         checkUncheckedSplitNumericCoercion(node, context);
-        checkTauriIpcTypeArguments(node, context);
+        checkBoundaryTypeArgs(node, context);
+      },
+      TryStatement(node) {
+        checkConflatedDeserializeAndDecode(node, context);
       },
       ConditionalExpression(node) {
         checkRepairOnReadTernary(node, context);

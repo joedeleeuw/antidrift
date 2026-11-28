@@ -293,16 +293,34 @@ function promiseCatchCallbackParamName(node) {
     : null;
 }
 
-function returnedDecodeCallee(statement) {
-  const call = unwrapChainExpression(
-    statement?.type === "ReturnStatement" ? statement.argument : null
-  );
-  const callee = call?.type === "CallExpression" ? call.callee : null;
+function decodeCalleeFromExpr(expression) {
+  let cur = unwrapChainExpression(expression);
+  if (cur?.type === "AwaitExpression")
+    cur = unwrapChainExpression(cur.argument);
+  while (cur?.type === "MemberExpression")
+    cur = unwrapChainExpression(cur.object);
+  const callee = cur?.type === "CallExpression" ? cur.callee : null;
   const method = getMemberPropertyName(callee);
   const receiver = getIdentifierName(getNode(callee ?? {}, "object"));
   if (!method || !DECODE_METHOD.test(method)) return null;
   if (NON_SCHEMA_RECEIVER.test(receiver ?? "")) return null;
   return receiver ? `${receiver}.${method}` : method;
+}
+
+function returnedDecodeCallee(statements) {
+  for (const statement of [...statements].toReversed()) {
+    if (statement?.type === "ReturnStatement") {
+      const found = decodeCalleeFromExpr(statement.argument);
+      if (found) return found;
+    }
+    if (statement?.type === "VariableDeclaration") {
+      for (const decl of statement.declarations ?? []) {
+        const found = decodeCalleeFromExpr(decl.init);
+        if (found) return found;
+      }
+    }
+  }
+  return null;
 }
 
 const EMPTY_COLLECTION_TEXT = { ArrayExpression: "[]", ObjectExpression: "{}" };
@@ -372,7 +390,7 @@ class ErrorDiagnostics {
   visitTryStatement = (node) => {
     const handler = getNode(node, "handler");
     const block = getNodeArray(getNode(node, "block") ?? {}, "body");
-    const callee = returnedDecodeCallee(block.at(-1));
+    const callee = returnedDecodeCallee(block);
     const statements = getNodeArray(
       getNode(handler ?? {}, "body") ?? {},
       "body"

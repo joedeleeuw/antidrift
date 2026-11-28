@@ -457,6 +457,66 @@ const reportInlineOptionKeys = (context, argument) => {
     context.report({ node: key, messageId: "inlineQueryKey" });
   }
 };
+const NON_DETERMINISTIC_CALLS = new Set(["useId", "useRef"]);
+const NON_DETERMINISTIC_MEMBERS = new Set([
+  "Math.random",
+  "crypto.randomUUID",
+  "Date.now",
+  "performance.now",
+]);
+
+function isNonDeterministicKeyExpr(node, depth = 0) {
+  const expr = unwrapExpression(node);
+  if (!expr || depth > 4) return false;
+  if (expr.type === "NewExpression" && expr.callee?.name === "Date") {
+    return true;
+  }
+  if (expr.type === "CallExpression") {
+    const callee = unwrapExpression(expr.callee);
+    if (
+      callee?.type === "Identifier" &&
+      NON_DETERMINISTIC_CALLS.has(callee.name)
+    ) {
+      return true;
+    }
+    if (
+      callee?.type === "MemberExpression" &&
+      !callee.computed &&
+      callee.object?.type === "Identifier" &&
+      callee.property?.type === "Identifier" &&
+      NON_DETERMINISTIC_MEMBERS.has(
+        `${callee.object.name}.${callee.property.name}`
+      )
+    ) {
+      return true;
+    }
+  }
+  if (expr.type === "Identifier") {
+    const init = findVisibleConstInitializer(expr);
+    if (init) return isNonDeterministicKeyExpr(init, depth + 1);
+  }
+  return false;
+}
+
+function checkQueryKeyHygieneProperty(node, context) {
+  const keyName = getPropertyName(node);
+  if (keyName === "gcTime" || keyName === "cacheTime") {
+    const optionExpr = unwrapExpression(node.value);
+    if (optionExpr?.type === "Literal" && optionExpr.value === 0) {
+      context.report({ node, messageId: "zeroGcTime" });
+    }
+    return;
+  }
+  if (keyName !== "queryKey") return;
+  const keyElements = literalOf(node.value, "ArrayExpression", context);
+  if (!keyElements) return;
+  for (const elem of keyElements.elements ?? []) {
+    if (isNonDeterministicKeyExpr(elem)) {
+      context.report({ node: elem, messageId: "contaminatedQueryKey" });
+    }
+  }
+}
+
 export default {
   meta: {
     schema: [
@@ -485,6 +545,10 @@ export default {
         "cache growth). Spread a `*Keys` composition call " +
         "(`...entitiesKeys.all(ws)`) and list concrete cache-identity " +
         "fields explicitly instead.",
+      zeroGcTime:
+        "Do not set `gcTime: 0` / `cacheTime: 0` on a query; it defeats cache deduplication and thrashes on remount. Use `staleTime: 0` for revalidation or `useMutation` for imperative side-effects.",
+      contaminatedQueryKey:
+        "Query key includes a non-deterministic or per-instance value (`useId`, `useRef`, `Math.random`, `crypto.randomUUID`, `Date.now`, `new Date`); cache keys must depend solely on stable resource identity.",
     },
   },
   create(context) {
@@ -492,7 +556,10 @@ export default {
     const spreadListeners = createSpreadInputInQueryKeyVisitors(context);
 
     return {
-      Property: spreadListeners.Property,
+      Property(node) {
+        spreadListeners.Property?.(node);
+        checkQueryKeyHygieneProperty(node, context);
+      },
       ArrayExpression: spreadListeners.ArrayExpression,
       CallExpression(node) {
         spreadListeners.CallExpression?.(node);

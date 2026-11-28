@@ -3,6 +3,7 @@ import {
   isAliasedRawDeserialize,
   isRawDeserializeCall,
 } from "./boundary-decode-checks.js";
+import { checkGenericErasureCall } from "./generic-erasure-checks.js";
 import { topLevelTypeDeclarations } from "./type-predicate-checks.js";
 import {
   classifyWideningTarget,
@@ -959,7 +960,10 @@ export const noAppeasementErasureRule = {
         widenThenAssert.Program(node);
         checkUnknownTypeAliases(node, context);
       },
-      CallExpression: (node) => checkRedundantUnknownHelper(node, context),
+      CallExpression(node) {
+        checkRedundantUnknownHelper(node, context);
+        checkGenericErasureCall(node, context);
+      },
       VariableDeclarator(node) {
         checkCaseTableAnnotation(node, context);
         if (checkErasedUnknownReparse(node, context)) {

@@ -75,8 +75,11 @@ export function describeRemoteUrl(origin: string, pathname: string, query: strin
 
 export async function fetchGeneratedSession() {
   await invoke<void>("ping_session");
-  const decodedUser = UserSchema.parse(await invoke("get_user"));
-  const generatedSession = await invoke<GeneratedSessionRecord>("get_session");
+  const [rawUser, generatedSession] = await Promise.all([
+    invoke("get_user"),
+    invoke<GeneratedSessionRecord>("get_session"),
+  ]);
+  const decodedUser = UserSchema.parse(rawUser);
   return { decodedUser, generatedSession };
 }
 
