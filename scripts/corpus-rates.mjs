@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import {
   existsSync,
   mkdtempSync,
@@ -18,9 +18,11 @@ import { isFsReadError } from "../src/oxlint-plugin/shared/fs-errors.js";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..");
 const OXLINT_BIN = resolve(REPO_ROOT, "node_modules/.bin/oxlint");
+const SCRIPT_PATH = resolve(import.meta.dirname, "corpus-rates.mjs");
 const TEST_PATH_RE =
   /(?:^|\/)(?:__tests__|__mocks__|tests?|e2e|integration|smoke|fixtures?|examples?|benchmarks?)\/|(?:^|\/)smoke-[^/]+\.[cm]?[jt]sx?$|\.(?:test|spec|e2e|stories|bench)\.[cm]?[jt]sx?$/iu;
 const TS_FILE_RE = /\.[cm]?tsx?$/u;
+const SKIP_DIRS = new Set([".git", "node_modules", "dist", "build", ".next"]);
 
 const ARG_HANDLERS = {
   "--corpus": (options, next) => {
@@ -53,6 +55,12 @@ const ARG_HANDLERS = {
   "--max-files": (options, next) => {
     options.maxFilesPerRepo = Number.parseInt(next, 10) || 0;
   },
+  "--concurrency": (options, next) => {
+    options.concurrency = Math.max(1, Number.parseInt(next, 10) || 4);
+  },
+  "--typed-worker": (options, next) => {
+    options.typedWorkerPayload = next;
+  },
 };
 
 function parseArgs(argv) {
@@ -67,6 +75,8 @@ function parseArgs(argv) {
     samples: 5,
     includeTests: false,
     maxFilesPerRepo: 0,
+    concurrency: 4,
+    typedWorkerPayload: null,
   };
   for (let idx = 0; idx < argv.length; idx += 1) {
     const flag = argv[idx];
@@ -227,85 +237,171 @@ function createTypedEslint(repoDir, options) {
   });
 }
 
-function recordTypedReports(target, fileReports, stats, sampleLimit) {
-  let linted = 0;
-  for (const report of fileReports) {
-    if (report.fatalErrorCount > 0) continue;
-    linted += 1;
-    const rel = report.filePath.startsWith(target.dir)
-      ? report.filePath.slice(target.dir.length + 1)
-      : report.filePath;
-    for (const diagnostic of report.messages) {
-      const rule = normalizeRuleId(diagnostic.ruleId);
-      if (!rule) continue;
-      recordFinding(
-        stats,
-        target,
-        {
-          rule,
-          file: rel,
-          line: diagnostic.line ?? 0,
-          message: diagnostic.message,
-        },
-        sampleLimit
-      );
-    }
-  }
-  return linted;
-}
-
-function hasAnyTsConfig(repoDir) {
-  if (existsSync(join(repoDir, "tsconfig.json"))) return true;
-  for (const container of ["packages", "apps", "src", "functions"]) {
-    const dir = join(repoDir, container);
-    if (!existsSync(dir)) continue;
-    if (existsSync(join(dir, "tsconfig.json"))) return true;
+function hasAnyTsConfig(repoDir, maxDepth = 3) {
+  const stack = [{ dir: repoDir, depth: 0 }];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current) continue;
+    if (existsSync(join(current.dir, "tsconfig.json"))) return true;
+    if (current.depth >= maxDepth) continue;
+    let entries = [];
     try {
-      for (const entry of readdirSync(dir)) {
-        if (existsSync(join(dir, entry, "tsconfig.json"))) return true;
-      }
+      entries = readdirSync(current.dir, { withFileTypes: true });
     } catch (cause) {
       if (isFsReadError(cause)) continue;
       throw cause;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || SKIP_DIRS.has(entry.name)) continue;
+      stack.push({
+        dir: join(current.dir, entry.name),
+        depth: current.depth + 1,
+      });
     }
   }
   return false;
 }
 
-async function scanRepoTyped(target, relFiles, options, stats) {
-  if (
-    !hasAnyTsConfig(target.dir) ||
-    !existsSync(join(target.dir, "node_modules"))
-  ) {
-    stats.incomplete.push(`${target.role}:${target.name}`);
-    return false;
-  }
-  const eslint = createTypedEslint(target.dir, options);
+async function runTypedWorker(payloadPath) {
+  const payload = JSON.parse(readFileSync(payloadPath, "utf8"));
+  const options = {
+    presets: payload.presets,
+    ruleFilter: payload.ruleFilter ? new Set(payload.ruleFilter) : null,
+  };
+  const eslint = createTypedEslint(payload.dir, options);
   const batches = [];
-  for (let start = 0; start < relFiles.length; start += 80) {
-    batches.push(relFiles.slice(start, start + 80));
+  for (let start = 0; start < payload.relFiles.length; start += 80) {
+    batches.push(payload.relFiles.slice(start, start + 80));
   }
-  const fileReports = await batches.reduce(
+  const findings = [];
+  let linted = 0;
+  await batches.reduce(
     (chain, batch) =>
-      chain.then(async (accumulated) => {
-        const batchReports = await eslint.lintFiles(batch);
-        return [...accumulated, ...batchReports];
+      chain.then(async () => {
+        let batchReports;
+        try {
+          batchReports = await eslint.lintFiles(batch);
+        } catch (cause) {
+          process.stderr.write(
+            `[worker-warn] ${payload.name}: batch failed: ${String(cause)}\n`
+          );
+          return;
+        }
+        for (const report of batchReports) {
+          if (report.fatalErrorCount > 0) continue;
+          linted += 1;
+          const rel = report.filePath.startsWith(payload.dir)
+            ? report.filePath.slice(payload.dir.length + 1)
+            : report.filePath;
+          for (const diagnostic of report.messages) {
+            const rule = normalizeRuleId(diagnostic.ruleId);
+            if (!rule) continue;
+            findings.push({
+              rule,
+              file: rel,
+              line: diagnostic.line ?? 0,
+              message: diagnostic.message,
+            });
+          }
+        }
       }),
-    Promise.resolve([])
-  );
-  const linted = recordTypedReports(
-    target,
-    fileReports,
-    stats,
-    options.samples
+    Promise.resolve()
   );
   tsParser.clearCaches?.();
-  stats.filesByRole.set(
-    target.role,
-    (stats.filesByRole.get(target.role) ?? 0) + linted
+  writeFileSync(
+    payload.outputPath,
+    JSON.stringify({ linted, findings }),
+    "utf8"
   );
-  stats.qualified.push(`${target.role}:${target.name}(${linted})`);
-  return true;
+}
+
+function spawnTypedWorker(target, relFiles, options, workDir, index) {
+  const payloadPath = join(workDir, `worker-${index}.in.json`);
+  const outputPath = join(workDir, `worker-${index}.out.json`);
+  writeFileSync(
+    payloadPath,
+    JSON.stringify({
+      name: target.name,
+      dir: target.dir,
+      presets: options.presets,
+      ruleFilter: options.ruleFilter ? [...options.ruleFilter] : null,
+      relFiles,
+      outputPath,
+    }),
+    "utf8"
+  );
+  return new Promise((resolvePromise) => {
+    const child = spawn(
+      process.execPath,
+      ["--max-old-space-size=6144", SCRIPT_PATH, "--typed-worker", payloadPath],
+      { cwd: REPO_ROOT, stdio: ["ignore", "ignore", "pipe"] }
+    );
+    let stderr = "";
+    child.stderr.on("data", (chunk) => {
+      stderr += String(chunk);
+    });
+    child.on("close", (code) => {
+      if (code !== 0 || !existsSync(outputPath)) {
+        process.stderr.write(
+          `[typed] ${target.role}:${target.name} FAILED (exit ${String(code)})${stderr ? `: ${stderr.trim().slice(0, 200)}` : ""}\n`
+        );
+        resolvePromise(null);
+        return;
+      }
+      const parsed = JSON.parse(readFileSync(outputPath, "utf8"));
+      process.stderr.write(
+        `[typed] ${target.role}:${target.name} -> ${parsed.linted} files, ${parsed.findings.length} hits\n`
+      );
+      resolvePromise(parsed);
+    });
+  });
+}
+
+async function runTypedTargets(targets, options, workDir, stats) {
+  const runnable = [];
+  for (const target of targets) {
+    const relFiles = listRepoTsFiles(target.dir, options);
+    if (relFiles.length === 0) continue;
+    if (
+      !hasAnyTsConfig(target.dir) ||
+      !existsSync(join(target.dir, "node_modules"))
+    ) {
+      stats.incomplete.push(`${target.role}:${target.name}`);
+      continue;
+    }
+    runnable.push({ target, relFiles });
+  }
+  let cursor = 0;
+  const workerCount = Math.min(options.concurrency, runnable.length);
+  const runNext = async () => {
+    if (cursor >= runnable.length) return;
+    const idx = cursor;
+    cursor += 1;
+    const { target, relFiles } = runnable[idx];
+    const workerReport = await spawnTypedWorker(
+      target,
+      relFiles,
+      options,
+      workDir,
+      idx
+    );
+    if (!workerReport) {
+      stats.incomplete.push(`${target.role}:${target.name}(worker-failed)`);
+    } else {
+      for (const finding of workerReport.findings) {
+        recordFinding(stats, target, finding, options.samples);
+      }
+      stats.filesByRole.set(
+        target.role,
+        (stats.filesByRole.get(target.role) ?? 0) + workerReport.linted
+      );
+      stats.qualified.push(
+        `${target.role}:${target.name}(${workerReport.linted})`
+      );
+    }
+    await runNext();
+  };
+  await Promise.all(Array.from({ length: workerCount }, () => runNext()));
 }
 
 function describeScope(options) {
@@ -351,10 +447,14 @@ function formatReport(stats, options) {
 
 async function main() {
   const options = parseArgs(process.argv.slice(2));
+  if (options.typedWorkerPayload) {
+    await runTypedWorker(options.typedWorkerPayload);
+    return;
+  }
   const targets = resolveTargets(options);
   if (targets.length === 0) {
     process.stderr.write(
-      "Usage: node scripts/corpus-rates.mjs --corpus <corpus.json> --root <dir> [--mode ast|typed] [--rules a,b] [--filter r1,r2] [--samples 5]\n"
+      "Usage: node scripts/corpus-rates.mjs --corpus <corpus.json> --root <dir> [--mode ast|typed] [--rules a,b] [--filter r1,r2] [--samples 5] [--concurrency 4]\n"
     );
     process.exitCode = 1;
     return;
@@ -369,41 +469,37 @@ async function main() {
   };
   const workDir = mkdtempSync(join(tmpdir(), "antidrift-corpus-"));
   try {
-    const configFile = join(workDir, "oxlint.config.json");
-    writeFileSync(
-      configFile,
-      JSON.stringify(
-        createOxlintConfig({
-          pluginSpecifier: resolve(REPO_ROOT, "src/oxlint-plugin/index.js"),
-          presets:
-            options.ruleFilter || options.presets === "all" ? ["all"] : [],
-          rules: selectedRuleOverrides(options.ruleFilter),
-        }),
-        null,
-        2
-      ),
-      "utf8"
-    );
-    await targets.reduce(
-      (chain, target) =>
-        chain.then(async () => {
-          const relFiles = listRepoTsFiles(target.dir, options);
-          if (relFiles.length === 0) return;
-          if (options.mode === "ast") {
-            stats.filesByRole.set(
-              target.role,
-              (stats.filesByRole.get(target.role) ?? 0) + relFiles.length
-            );
-            stats.qualified.push(
-              `${target.role}:${target.name}(${relFiles.length})`
-            );
-            scanRepoAst(target, relFiles, configFile, stats, options.samples);
-          } else {
-            await scanRepoTyped(target, relFiles, options, stats);
-          }
-        }),
-      Promise.resolve()
-    );
+    if (options.mode === "ast") {
+      const configFile = join(workDir, "oxlint.config.json");
+      writeFileSync(
+        configFile,
+        JSON.stringify(
+          createOxlintConfig({
+            pluginSpecifier: resolve(REPO_ROOT, "src/oxlint-plugin/index.js"),
+            presets:
+              options.ruleFilter || options.presets === "all" ? ["all"] : [],
+            rules: selectedRuleOverrides(options.ruleFilter),
+          }),
+          null,
+          2
+        ),
+        "utf8"
+      );
+      for (const target of targets) {
+        const relFiles = listRepoTsFiles(target.dir, options);
+        if (relFiles.length === 0) continue;
+        stats.filesByRole.set(
+          target.role,
+          (stats.filesByRole.get(target.role) ?? 0) + relFiles.length
+        );
+        stats.qualified.push(
+          `${target.role}:${target.name}(${relFiles.length})`
+        );
+        scanRepoAst(target, relFiles, configFile, stats, options.samples);
+      }
+    } else {
+      await runTypedTargets(targets, options, workDir, stats);
+    }
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }
