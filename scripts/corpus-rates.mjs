@@ -187,10 +187,18 @@ function isMissingModuleError(cause) {
 function resolveDirectoryEntry(dirPath) {
   const pkgJsonPath = join(dirPath, "package.json");
   if (existsSync(pkgJsonPath)) {
-    try {
-      return createRequire(pkgJsonPath).resolve(".");
-    } catch (cause) {
-      if (!isMissingModuleError(cause)) throw cause;
+    const packageRequire = createRequire(pkgJsonPath);
+    const pkg = JSON.parse(readFileSync(pkgJsonPath, "utf8"));
+    for (const specifier of [
+      typeof pkg?.name === "string" ? pkg.name : null,
+      ".",
+    ]) {
+      if (!specifier) continue;
+      try {
+        return packageRequire.resolve(specifier);
+      } catch (cause) {
+        if (!isMissingModuleError(cause)) throw cause;
+      }
     }
   }
   const fallbackIndex = join(dirPath, "index.js");
@@ -401,7 +409,8 @@ function recordFinding(stats, target, finding, sampleLimit) {
   }
 }
 
-function scanRepoAst(target, relFiles, configFile, stats, sampleLimit) {
+function scanRepoAst(target, relFiles, configFile, stats, scanOptions) {
+  const { sampleLimit, selected } = scanOptions;
   const batchSize = 400;
   for (let start = 0; start < relFiles.length; start += batchSize) {
     const batch = relFiles.slice(start, start + batchSize);
@@ -424,8 +433,11 @@ function scanRepoAst(target, relFiles, configFile, stats, sampleLimit) {
       throw cause;
     }
     for (const diagnostic of payload.diagnostics ?? []) {
-      const rule = normalizeRuleId(diagnostic.code);
-      if (!rule) continue;
+      const code = typeof diagnostic.code === "string" ? diagnostic.code : "";
+      const match = /^antidrift\(([^)]+)\)$/u.exec(code);
+      if (!match) continue;
+      const rule = match[1];
+      if (selected.size > 0 && !selected.has(rule)) continue;
       const span = diagnostic.labels?.[0]?.span;
       recordFinding(
         stats,
@@ -542,6 +554,7 @@ async function runEslintWorker(payloadPath) {
   }
   const findings = [];
   let linted = 0;
+  let failedBatches = 0;
   await batches.reduce(
     (chain, batch) =>
       chain.then(async () => {
@@ -549,6 +562,7 @@ async function runEslintWorker(payloadPath) {
         try {
           batchReports = await eslint.lintFiles(batch);
         } catch (cause) {
+          failedBatches += 1;
           process.stderr.write(
             `[worker-warn] ${payload.name}: batch failed: ${String(cause)}\n`
           );
@@ -576,6 +590,10 @@ async function runEslintWorker(payloadPath) {
     Promise.resolve()
   );
   tsParser.clearCaches?.();
+  if (linted === 0 && failedBatches > 0) {
+    process.exitCode = 1;
+    return;
+  }
   writeFileSync(
     payload.outputPath,
     JSON.stringify({ linted, findings }),
@@ -776,7 +794,10 @@ function runAstOxlintTargets(targets, options, externalConfig, workDir, stats) {
       (stats.filesByRole.get(target.role) ?? 0) + relFiles.length
     );
     stats.qualified.push(`${target.role}:${target.name}(${relFiles.length})`);
-    scanRepoAst(target, relFiles, configFile, stats, options.samples);
+    scanRepoAst(target, relFiles, configFile, stats, {
+      sampleLimit: options.samples,
+      selected: externalConfig.antidriftSlugs,
+    });
   }
 }
 
