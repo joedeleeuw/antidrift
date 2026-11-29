@@ -18,6 +18,7 @@ import {
 } from "../shared/scope.js";
 import {
   getResolvedType,
+  getTypeServices,
   hasTypeChecker,
   isBroadResolvedType,
 } from "../shared/type-services.js";
@@ -92,6 +93,147 @@ function inferredSchemaFromAnnotation(ann, sourceCode, depth = 0) {
   return null;
 }
 
+const REFINING_SCHEMA_METHODS = new Set([
+  "min",
+  "max",
+  "length",
+  "nonempty",
+  "refine",
+  "superRefine",
+  "check",
+  "int",
+  "positive",
+  "negative",
+  "nonnegative",
+  "nonpositive",
+  "finite",
+  "safe",
+  "multipleOf",
+  "regex",
+  "email",
+  "url",
+  "uuid",
+  "startsWith",
+  "endsWith",
+  "includes",
+  "trim",
+  "toLowerCase",
+  "toUpperCase",
+  "transform",
+  "pipe",
+  "coerce",
+]);
+
+function hasInlineSchemaRefinement(expression, sourceCode, depth = 0) {
+  const expr = unwrapExpression(expression);
+  if (!expr || depth > 8) return false;
+  if (expr.type === "Identifier") {
+    const initializer = constInitializer(sourceCode, expr);
+    return initializer
+      ? hasInlineSchemaRefinement(initializer, sourceCode, depth + 1)
+      : false;
+  }
+  if (
+    expr.type === "CallExpression" &&
+    expr.callee?.type === "MemberExpression" &&
+    !expr.callee.computed &&
+    expr.callee.property?.type === "Identifier"
+  ) {
+    if (REFINING_SCHEMA_METHODS.has(expr.callee.property.name)) return true;
+    return hasInlineSchemaRefinement(expr.callee.object, sourceCode, depth + 1);
+  }
+  return false;
+}
+
+function isPlainPrimitiveConstituent(type, ts) {
+  const plainFlags =
+    ts.TypeFlags.String |
+    ts.TypeFlags.Number |
+    ts.TypeFlags.Boolean |
+    ts.TypeFlags.BigInt |
+    ts.TypeFlags.ESSymbol |
+    ts.TypeFlags.Null |
+    ts.TypeFlags.Undefined |
+    ts.TypeFlags.Void |
+    ts.TypeFlags.Never;
+  return (type.flags & plainFlags) !== 0 && !type.isLiteral?.();
+}
+
+function isPlainPrimitiveType(type, ts) {
+  if (!type) return true;
+  if (type.isUnion?.() && Array.isArray(type.types)) {
+    return type.types.every((part) => isPlainPrimitiveConstituent(part, ts));
+  }
+  return isPlainPrimitiveConstituent(type, ts);
+}
+
+function resolvedSymbolName(type) {
+  const symbol = type.aliasSymbol ?? type.symbol;
+  return symbol ? symbol.name : "";
+}
+
+function arrayElementType(type, checker) {
+  const symName = resolvedSymbolName(type);
+  if (symName === "Array" || symName === "ReadonlyArray") {
+    return checker.getTypeArguments?.(type)?.[0] ?? null;
+  }
+  return null;
+}
+
+function areExactOrArrayIdenticalTypes(
+  left,
+  right,
+  checker,
+  ts,
+  seen = new Set()
+) {
+  if (!left || !right || isPlainPrimitiveType(left, ts)) return false;
+  if (left === right) return true;
+  if (seen.has(left)) return false;
+  seen.add(left);
+  const leftElem = arrayElementType(left, checker);
+  const rightElem = arrayElementType(right, checker);
+  return Boolean(
+    leftElem &&
+    rightElem &&
+    areExactOrArrayIdenticalTypes(leftElem, rightElem, checker, ts, seen)
+  );
+}
+
+function isStructurallyEquivalentSchemaOutput(
+  arg,
+  parseNode,
+  schemaExpr,
+  sourceCode
+) {
+  const services = getTypeServices(sourceCode);
+  if (
+    !services ||
+    !hasRuntimeSchemaProvenance(schemaExpr, sourceCode) ||
+    hasInlineSchemaRefinement(schemaExpr, sourceCode)
+  ) {
+    return false;
+  }
+  const resolvedArgType = getResolvedType(arg, sourceCode);
+  const resolvedOutType = getResolvedType(parseNode, sourceCode);
+  if (
+    !resolvedArgType ||
+    !resolvedOutType ||
+    resolvedArgType.intrinsicName ||
+    isBroadResolvedType(arg, sourceCode) ||
+    isBroadResolvedType(parseNode, sourceCode) ||
+    isPlainPrimitiveType(resolvedArgType, services.ts)
+  ) {
+    return false;
+  }
+  return areExactOrArrayIdenticalTypes(
+    resolvedArgType,
+    resolvedOutType,
+    services.checker,
+    services.ts
+  );
+}
+
 function matchesSchemaOutputType(ann, arg, parseNode, schemaText, sourceCode) {
   if (inferredSchemaFromAnnotation(ann, sourceCode) === schemaText) {
     return true;
@@ -112,15 +254,9 @@ function matchesSchemaOutputType(ann, arg, parseNode, schemaText, sourceCode) {
       return true;
     }
   }
-  const resolvedArgType = hasTypeChecker(sourceCode)
-    ? getResolvedType(arg, sourceCode)
-    : null;
-  return Boolean(
-    resolvedArgType !== null &&
-    !resolvedArgType.intrinsicName &&
-    hasRuntimeSchemaProvenance(schemaExpr, sourceCode) &&
-    !isBroadResolvedType(arg, sourceCode) &&
-    resolvedArgType === getResolvedType(parseNode, sourceCode)
+  return (
+    hasTypeChecker(sourceCode) &&
+    isStructurallyEquivalentSchemaOutput(arg, parseNode, schemaExpr, sourceCode)
   );
 }
 
@@ -325,6 +461,19 @@ function checkIteratedElement(node, def, schemaText, context) {
 function checkDecodedBinding(node, schemaText, context) {
   const sourceCode = context.sourceCode;
   const arg = unwrapExpression(node.arguments[0]);
+  if (arg?.type === "MemberExpression") {
+    const schemaExpr = unwrapExpression(node.callee)?.object;
+    if (
+      hasTypeChecker(sourceCode) &&
+      isStructurallyEquivalentSchemaOutput(arg, node, schemaExpr, sourceCode)
+    ) {
+      context.report({
+        node,
+        message: `Expression '${sourceCode.getText(arg)}' is already typed as a decoded schema output; reuse the typed value instead of re-parsing.`,
+      });
+    }
+    return;
+  }
   if (arg?.type !== "Identifier") return;
   const def = findVariable(sourceCode, arg)?.defs?.[0];
   if (!def) return;

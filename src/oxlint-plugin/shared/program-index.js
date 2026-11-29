@@ -405,10 +405,41 @@ function extractAstUnionLiterals(statement) {
   return null;
 }
 
+function collectModuleDeclarationStatements(statements, ts, out, depth = 0) {
+  if (!Array.isArray(statements) || depth > 2) return;
+  for (const statement of statements) {
+    if (
+      ts &&
+      ts.isModuleDeclaration(statement) &&
+      ts.isStringLiteral(statement.name) &&
+      statement.body &&
+      ts.isModuleBlock(statement.body)
+    ) {
+      collectModuleDeclarationStatements(
+        statement.body.statements,
+        ts,
+        out,
+        depth + 1
+      );
+      continue;
+    }
+    if (depth === 0 || (ts && isExported(ts, statement))) {
+      out.push(statement);
+    }
+  }
+}
+
 function indexAstStatementOwners(sourceFile, origin, snapshot) {
   const fileName = sourceFile.fileName.replaceAll("\\", "/");
   const sourceText = sourceFile.text ?? "";
-  for (const statement of sourceFile.statements ?? []) {
+  const ts = getTypeScript(fileName);
+  const statements = [];
+  collectModuleDeclarationStatements(
+    sourceFile.statements ?? [],
+    ts,
+    statements
+  );
+  for (const statement of statements) {
     const unionLiterals = extractAstUnionLiterals(statement);
     if (unionLiterals) {
       snapshot.unionOwners.push({

@@ -27,13 +27,13 @@ import {
   checkWidenedEntityIdSchemaFields,
   extractOmitClause,
   hasExactSamePropertyTypes,
+  isDeclaredNodeModulesOwner,
 } from "./schema-fork-checks.js";
 import {
   checkIndexedAccessProvenance,
   checkOptionalNeverProperty,
   checkTypeReferenceProvenance,
 } from "./type-provenance-checks.js";
-import { packageOwner } from "./package-owner.js";
 import {
   isRuleFile,
   ruleFilename,
@@ -239,35 +239,6 @@ function redundantOwnerStem(typeName, fieldNames) {
     : null;
 }
 
-function extractNodeModulesPackageName(fileName) {
-  const idx = fileName.lastIndexOf("/node_modules/");
-  if (idx < 0) return null;
-  const rest = fileName.slice(idx + "/node_modules/".length);
-  const parts = rest.split("/");
-  if (parts[0]?.startsWith("@")) {
-    return parts.length >= 2 ? `${parts[0]}/${parts[1]}` : null;
-  }
-  return parts[0] ?? null;
-}
-
-function isDeclaredNodeModulesOwner(ownerFileName, candidateFileName) {
-  const pkgName = extractNodeModulesPackageName(ownerFileName);
-  if (!pkgName) return false;
-  const ownerPkg = packageOwner(candidateFileName);
-  if (!ownerPkg?.manifest) return true;
-  const manifest = ownerPkg.manifest;
-  const deps = new Set([
-    ...Object.keys(manifest.dependencies ?? {}),
-    ...Object.keys(manifest.devDependencies ?? {}),
-    ...Object.keys(manifest.peerDependencies ?? {}),
-    ...Object.keys(manifest.optionalDependencies ?? {}),
-  ]);
-  const typesName = pkgName.startsWith("@")
-    ? `@types/${pkgName.slice(1).replace("/", "__")}`
-    : `@types/${pkgName}`;
-  return deps.size === 0 || deps.has(pkgName) || deps.has(typesName);
-}
-
 function isAcceptedOwner(owner, declaration, filename, index, fieldCount = 3) {
   if (owner.fileName === filename) return false;
   if (
@@ -278,6 +249,7 @@ function isAcceptedOwner(owner, declaration, filename, index, fieldCount = 3) {
   }
   if (owner.origin === "node_modules") {
     if (
+      declaration.type === "VariableDeclarator" ||
       fieldCount < 3 ||
       !isDeclaredNodeModulesOwner(owner.fileName, filename)
     ) {

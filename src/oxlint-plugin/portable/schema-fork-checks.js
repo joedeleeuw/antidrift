@@ -1,4 +1,5 @@
 import { basename } from "node:path";
+import { packageOwner } from "./package-owner.js";
 import {
   canonicalPropTypeText,
   classifyFileOriginPriority,
@@ -105,6 +106,35 @@ export function hasExactSamePropertyTypes(
   });
 }
 
+function extractNodeModulesPackageName(fileName) {
+  const idx = fileName.lastIndexOf("/node_modules/");
+  if (idx < 0) return null;
+  const rest = fileName.slice(idx + "/node_modules/".length);
+  const parts = rest.split("/");
+  if (parts[0]?.startsWith("@")) {
+    return parts.length >= 2 ? `${parts[0]}/${parts[1]}` : null;
+  }
+  return parts[0] ?? null;
+}
+
+export function isDeclaredNodeModulesOwner(ownerFileName, candidateFileName) {
+  const pkgName = extractNodeModulesPackageName(ownerFileName);
+  if (!pkgName) return false;
+  const ownerPkg = packageOwner(candidateFileName);
+  if (!ownerPkg?.manifest) return true;
+  const manifest = ownerPkg.manifest;
+  const deps = new Set([
+    ...Object.keys(manifest.dependencies ?? {}),
+    ...Object.keys(manifest.devDependencies ?? {}),
+    ...Object.keys(manifest.peerDependencies ?? {}),
+    ...Object.keys(manifest.optionalDependencies ?? {}),
+  ]);
+  const typesName = pkgName.startsWith("@")
+    ? `@types/${pkgName.slice(1).replace("/", "__")}`
+    : `@types/${pkgName}`;
+  return deps.has(pkgName) || deps.has(typesName);
+}
+
 export function checkSubsetOrWidenedOwner(context, declaration, fieldNames) {
   const index = getProgramIndex(context.sourceCode);
   if (!index?.ownersByFieldName || fieldNames.length < 2) return false;
@@ -114,7 +144,6 @@ export function checkSubsetOrWidenedOwner(context, declaration, fieldNames) {
   const owner = bucket.find((candidate) => {
     if (
       candidate.fileName === filename ||
-      candidate.origin === "node_modules" ||
       candidate.fields.length <= fieldNames.length ||
       !fieldNames.every((field) => candidate.fieldSet.has(field)) ||
       !hasExactSamePropertyTypes(
@@ -125,6 +154,14 @@ export function checkSubsetOrWidenedOwner(context, declaration, fieldNames) {
       )
     ) {
       return false;
+    }
+    if (candidate.origin === "node_modules") {
+      return (
+        declaration.type !== "VariableDeclarator" &&
+        fieldNames.length >= 3 &&
+        isDeclaredNodeModulesOwner(candidate.fileName, filename) &&
+        sharesDomainStem(declaration.id.name, candidate.name)
+      );
     }
     if (fieldNames.length >= 4) {
       return (

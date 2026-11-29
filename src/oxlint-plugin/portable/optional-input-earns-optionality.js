@@ -129,21 +129,11 @@ function invocationSite(call) {
   if (args.some((argument) => ts && ts.isSpreadElement(argument))) {
     return null;
   }
-  const [first] = args;
-  let supplied = null;
-  if (Array.isArray(first?.properties)) {
-    supplied = new Set();
-    for (const property of first.properties) {
-      if (typeof property.name?.text !== "string") return null;
-      supplied.add(property.name.text);
-    }
-  }
   return {
     jsx: false,
-    supplied,
+    supplied: null,
     callArguments: args,
     argumentCount: args.length,
-    objectArgument: first ?? null,
   };
 }
 
@@ -202,15 +192,42 @@ function suppliedExpression(expression, checker) {
     : true;
 }
 
-function memberSupplied(site, name, checker) {
-  if (site.supplied) {
-    return site.supplied.has(name) && site.jsx
-      ? suppliedExpression(site.attributeValues.get(name), checker)
-      : site.supplied.has(name);
+function objectLiteralMemberSupplied(objectLiteral, name, checker) {
+  const ts = getTypeScript();
+  let state = false;
+  for (const property of objectLiteral.properties) {
+    if (typeof property.name?.text !== "string") {
+      state = undefined;
+      continue;
+    }
+    if (property.name.text !== name) continue;
+    if (
+      ts &&
+      (ts.isGetAccessorDeclaration(property) ||
+        ts.isSetAccessorDeclaration(property))
+    ) {
+      state = undefined;
+    } else if (ts && ts.isShorthandPropertyAssignment(property)) {
+      state = suppliedExpression(property.name, checker);
+    } else {
+      state = suppliedExpression(property.initializer ?? null, checker);
+    }
   }
-  return site.objectArgument
-    ? suppliedByType(site.objectArgument, name, checker)
-    : false;
+  return state;
+}
+
+function memberSupplied(site, name, checker, parameterIndex) {
+  if (site.jsx) {
+    return site.supplied.has(name)
+      ? suppliedExpression(site.attributeValues.get(name), checker)
+      : false;
+  }
+  const argument = site.callArguments[parameterIndex] ?? null;
+  if (!argument) return false;
+  if (Array.isArray(argument.properties)) {
+    return objectLiteralMemberSupplied(argument, name, checker);
+  }
+  return suppliedByType(argument, name, checker);
 }
 
 function isInside(reference, container) {
@@ -221,6 +238,45 @@ function isInside(reference, container) {
   );
 }
 
+function isAllowedInternalOptionReference(reference, parameter, ts) {
+  for (let cur = reference; cur; cur = cur.parent) {
+    if (cur === parameter) return true;
+    if (ts.isImportSpecifier(cur)) return true;
+    if (
+      ts.isParameter(cur) ||
+      ts.isExportSpecifier(cur) ||
+      ts.isHeritageClause(cur)
+    ) {
+      return false;
+    }
+    if (ts.isTypeAliasDeclaration(cur)) {
+      return (
+        cur.getSourceFile() === parameter.getSourceFile() &&
+        !isExportedTypeDeclaration(cur, ts) &&
+        Boolean(cur.type && ts.isTypeLiteralNode(cur.type))
+      );
+    }
+    if (ts.isInterfaceDeclaration(cur)) {
+      return (
+        cur.getSourceFile() === parameter.getSourceFile() &&
+        !isExportedTypeDeclaration(cur, ts)
+      );
+    }
+    if (ts.isVariableDeclaration(cur) || ts.isPropertyDeclaration(cur)) {
+      return cur.getSourceFile() === parameter.getSourceFile();
+    }
+  }
+  return false;
+}
+
+function isExportedTypeDeclaration(owner, ts) {
+  return Boolean(
+    owner.modifiers?.some(
+      (modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword
+    )
+  );
+}
+
 function ownedByParameter(member, parameter, services) {
   let owner = member.parent;
   while (owner && owner !== parameter && !owner.name?.escapedText) {
@@ -228,10 +284,26 @@ function ownedByParameter(member, parameter, services) {
   }
   if (owner === parameter) return true;
   if (!owner) return false;
+  const ts = services.ts ?? getTypeScript();
   const references = programReferences(owner.name, services);
-  return (
-    references !== null &&
-    references.every((reference) => isInside(reference, parameter))
+  if (references === null) return false;
+  if (references.every((reference) => isInside(reference, parameter))) {
+    return true;
+  }
+  if (
+    !ts ||
+    isExposedOutsideProgram(
+      owner.name,
+      isExportedTypeDeclaration(owner, ts),
+      services
+    )
+  ) {
+    return false;
+  }
+  return references.every(
+    (reference) =>
+      isInside(reference, parameter) ||
+      isAllowedInternalOptionReference(reference, parameter, ts)
   );
 }
 
@@ -247,24 +319,65 @@ function isOptionalMember(property, parameter, services) {
     declarations.every(
       (member) =>
         member.questionToken &&
-        member.getSourceFile() === parameter.getSourceFile() &&
+        !member.getSourceFile().isDeclarationFile &&
         ownedByParameter(member, parameter, services)
     )
   );
 }
 
-function memberInputs(parameter, services) {
+function memberInputs(parameter, parameterIndex, services, guardInput = null) {
   const { checker } = services;
   const type = checker.getNonNullableType(checker.getTypeAtLocation(parameter));
   if (type.isUnion()) return [];
+  const paramFile = parameter.getSourceFile();
   return checker
     .getPropertiesOfType(type)
     .filter((property) => isOptionalMember(property, parameter, services))
-    .map((property) => ({
-      label: property.name,
-      node: property.declarations[0].name,
-      supplied: (site) => memberSupplied(site, property.name, checker),
-    }));
+    .map((property) => {
+      const decl = property.declarations[0];
+      return {
+        label: property.name,
+        node: decl.getSourceFile() === paramFile ? decl.name : parameter,
+        guardInput,
+        supplied: (site) =>
+          memberSupplied(site, property.name, checker, parameterIndex),
+      };
+    });
+}
+
+function objectParameterInputs(
+  callableParameters,
+  wrapped,
+  paramInputByIndex,
+  services
+) {
+  if (
+    callableParameters.length === 1 ||
+    (wrapped && callableParameters.length > 0)
+  ) {
+    return memberInputs(
+      callableParameters[0],
+      0,
+      services,
+      paramInputByIndex.get(0) ?? null
+    );
+  }
+  const trailingIndex = callableParameters.length - 1;
+  const trailing =
+    trailingIndex >= 1 ? callableParameters[trailingIndex] : null;
+  if (
+    trailing &&
+    !trailing.dotDotDotToken &&
+    (trailing.questionToken || trailing.initializer)
+  ) {
+    return memberInputs(
+      trailing,
+      trailingIndex,
+      services,
+      paramInputByIndex.get(trailingIndex) ?? null
+    );
+  }
+  return [];
 }
 
 function optionalInputs(tsFunction, wrapped, services) {
@@ -275,10 +388,11 @@ function optionalInputs(tsFunction, wrapped, services) {
       !(ts && ts.isIdentifier(parameter.name) && parameter.name.text === "this")
   );
   const inputs = [];
+  const paramInputByIndex = new Map();
   for (const [position, parameter] of callableParameters.entries()) {
     if (parameter.dotDotDotToken) break;
     if (!parameter.questionToken && !parameter.initializer) continue;
-    inputs.push({
+    const paramInput = {
       label:
         typeof parameter.name.escapedText === "string"
           ? parameter.name.text
@@ -290,16 +404,19 @@ function optionalInputs(tsFunction, wrapped, services) {
           ? suppliedExpression(site.callArguments[position], checker)
           : false;
       },
-    });
+    };
+    inputs.push(paramInput);
+    paramInputByIndex.set(position, paramInput);
   }
-  const objectParameter =
-    callableParameters.length === 1 ||
-    (wrapped && callableParameters.length > 0)
-      ? callableParameters[0]
-      : null;
-  return objectParameter
-    ? [...inputs, ...memberInputs(objectParameter, services)]
-    : inputs;
+  return [
+    ...inputs,
+    ...objectParameterInputs(
+      callableParameters,
+      wrapped,
+      paramInputByIndex,
+      services
+    ),
+  ];
 }
 
 function verdict(input, sites) {
@@ -355,9 +472,12 @@ function provenSites(candidate, services, exportsOfModule) {
 
 function reportCandidate(context, candidate, services, sites) {
   const tsFunction = services.nodeMap.get(candidate.fn);
+  const neverPassedGuards = new Set();
   for (const input of optionalInputs(tsFunction, candidate.wrapped, services)) {
+    if (input.guardInput && neverPassedGuards.has(input.guardInput)) continue;
     const messageId = verdict(input, sites);
     if (!messageId) continue;
+    if (messageId === "neverPassed") neverPassedGuards.add(input);
     context.report({
       loc: nodeLoc(input.node, context.sourceCode),
       messageId,

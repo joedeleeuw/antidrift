@@ -16,6 +16,12 @@ import {
 } from "./module-flow-smoke.mjs";
 
 import { mergedShapeGoodSource } from "./smoke-fixtures.mjs";
+import {
+  extendedTypedBadDiagnostics,
+  extendedTypedBadSource,
+  extendedTypedGoodSource,
+  writeDemoSdkFixture,
+} from "./extended-typed-smoke-fixtures.mjs";
 
 const schemasSource = `
 import { z } from "zod";
@@ -112,6 +118,11 @@ export function validatePositivePort(port: number) {
   return z.number().int().positive().parse(port);
 }
 
+export function validateDisplayName(user: User) {
+  return z.string().min(1).parse(user.displayName);
+}
+${extendedTypedGoodSource}
+
 export const serializedUserJsonSchema = JSON.stringify(z.toJSONSchema(UserSchema));
 export const ExtendedUserSchema = UserSchema.extend({ role: z.string().optional() });
 
@@ -177,8 +188,13 @@ export function inferredAdapter(source: EntityDetail) {
 }
 
 import { useMutation } from "@tanstack/react-query";
+import type { DemoAccountRecord } from "@demo/sdk";
 import { readUnresolvedOptions, unresolvedSelection } from "not-installed";
 import type { MissingBase } from "not-installed";
+
+export function describeSdkAccount(account: DemoAccountRecord) {
+  return account.accountId;
+}
 
 type SlashCommandItemType = "Builtin" | "Recipe";
 export function isSlashCommandItemType(value: unknown): value is SlashCommandItemType {
@@ -258,6 +274,7 @@ export function decodeTwice(raw: unknown) {
 export function decodeTypedAlias(alreadyDecoded: User) {
   return UserSchema.parse(alreadyDecoded);
 }
+${extendedTypedBadSource}
 
 export const IdentityUserSchema = UserSchema.transform((user) => user);
 export const WidenedUserSchema = UserSchema.extend({
@@ -441,6 +458,7 @@ const typedBadDiagnostics = [
     message:
       "Parameter 'alreadyDecoded' is already typed as a decoded schema output; do not re-parse internal typed values.",
   },
+  ...extendedTypedBadDiagnostics,
   {
     ruleId: "antidrift/no-redundant-schema-parse",
     message:
@@ -584,7 +602,7 @@ function writeTypedProject(workDir, repoRoot) {
   );
   mkdirSync(join(workDir, "_generated"));
   writeFileSync(join(workDir, "_generated/api.d.ts"), generatedSource, "utf8");
-  mkdirSync(join(workDir, "node_modules"));
+  writeDemoSdkFixture(workDir);
   symlinkSync(
     resolve(repoRoot, "node_modules/zod"),
     join(workDir, "node_modules/zod"),

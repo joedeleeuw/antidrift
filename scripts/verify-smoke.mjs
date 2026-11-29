@@ -163,6 +163,7 @@ try {
       name: "smoke-fixture",
       private: true,
       dependencies: {
+        "@demo/sdk": "1.0.0",
         "@expo/ui": "1.0.0",
         "@tauri-apps/api": "2.0.0",
         react: "19.0.0",
