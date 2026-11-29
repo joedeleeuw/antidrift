@@ -1,5 +1,7 @@
 import { isRuleFile, scopeProperties } from "../shared/rule-scope.js";
 import {
+  bindingTypeAnnotation,
+  constInitializer,
   findVariable,
   functionNameOf,
   isFunctionLike,
@@ -25,21 +27,26 @@ const BODY_READ_METHODS = new Set([
 ]);
 const STREAM_CONSUMER_FNS = new Set(["json", "text", "buffer", "arrayBuffer"]);
 const INBOUND_REQUEST_TYPE_RE =
-  /^(?:NextRequest|Request|IncomingMessage|Http2ServerRequest|HonoRequest)$/u;
+  /^(?:NextRequest|Request|IncomingMessage|Http2ServerRequest|HonoRequest)(?:<|$)/u;
+const INBOUND_STREAM_TYPE_RE =
+  /^(?:IncomingMessage|Http2ServerRequest)(?:<|$)/u;
+const CHILD_PROCESS_TYPE_RE =
+  /^ChildProcess(?:ByStdio|WithoutNullStreams)?(?:<|$)/u;
+const CHILD_STDIO_PROPERTY_RE = /^(?:stdout|stderr)$/u;
 const RESPONSE_TYPE_RE = /^(?:Response|NextResponse|KyResponse|Body)$/u;
 const INBOUND_PARAM_NAME_RE = /^(?:req|request|incoming|incomingMessage)$/u;
 const SERVER_HANDLER_NAME_RE =
   /^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|handle\w*Request|onRequest)$/u;
 const ACCUMULATE_METHOD_RE = /^(?:push|write|concat)$/u;
 
-function isInboundRequestReceiver(receiver, sourceCode) {
+function isInboundRequestReceiver(receiver, sourceCode, filename) {
   const expr = unwrapExpression(receiver);
   if (!expr) return false;
   const typeTexts = resolvedTypeTexts(expr, sourceCode);
   if (typeTexts && typeTexts.length > 0) {
     if (typeTexts.some((text) => RESPONSE_TYPE_RE.test(text))) return false;
     if (typeTexts.some((text) => INBOUND_REQUEST_TYPE_RE.test(text))) {
-      return isServerRequestContext(expr, sourceCode);
+      return isServerRequestContext(expr, sourceCode, filename);
     }
     return false;
   }
@@ -54,12 +61,12 @@ function isInboundRequestReceiver(receiver, sourceCode) {
     ) {
       return false;
     }
-    return isServerRequestContext(expr, sourceCode);
+    return isServerRequestContext(expr, sourceCode, filename);
   }
   return false;
 }
 
-function isServerRequestContext(expr, sourceCode) {
+function isServerRequestContext(expr, sourceCode, filename) {
   if (expr.type === "Identifier") {
     const def = findVariable(sourceCode, expr)?.defs?.[0];
     if (def?.type === "Parameter") {
@@ -78,8 +85,11 @@ function isServerRequestContext(expr, sourceCode) {
         ? functionNameOf(enclosingFunction)
         : "";
       if (SERVER_HANDLER_NAME_RE.test(handlerName)) return true;
-      const filename = (sourceCode.ast?.filePath ?? "").replaceAll("\\", "/");
-      if (/(?:^|\/)(?:route|server|handler|api)\b/u.test(filename)) return true;
+      const effectiveFilename =
+        filename || (sourceCode.ast?.filePath ?? "").replaceAll("\\", "/");
+      if (/(?:^|\/)(?:route|server|handler|api)\b/u.test(effectiveFilename)) {
+        return true;
+      }
       return INBOUND_PARAM_NAME_RE.test(expr.name);
     }
   }
@@ -209,26 +219,114 @@ function loopAccumulatesChunks(loopNode) {
   );
 }
 
-function isRequestLikeStream(expression, sourceCode) {
+function isStdioMemberExpression(expr, sourceCode) {
+  if (
+    !expr.computed &&
+    CHILD_STDIO_PROPERTY_RE.test(expr.property?.name ?? "")
+  ) {
+    return true;
+  }
+  const streamHost = unwrapExpression(expr.object);
+  if (
+    streamHost?.type === "MemberExpression" &&
+    !streamHost.computed &&
+    streamHost.property?.name === "stdio"
+  ) {
+    return true;
+  }
+  const hostTypes = resolvedTypeTexts(expr.object, sourceCode);
+  return Boolean(hostTypes?.some((text) => CHILD_PROCESS_TYPE_RE.test(text)));
+}
+
+function isDestructuredStdioBinding(expr, sourceCode) {
+  const def = findVariable(sourceCode, expr)?.defs?.[0];
+  return (
+    def?.type === "Variable" &&
+    def.name?.parent?.type === "Property" &&
+    CHILD_STDIO_PROPERTY_RE.test(def.name.parent.key?.name ?? "")
+  );
+}
+
+function isChildProcessStdioStream(
+  expression,
+  sourceCode,
+  visited = new Set()
+) {
   const expr = unwrapExpression(expression);
   if (!expr) return false;
-  if (isInboundRequestReceiver(expr, sourceCode)) return true;
+  if (expr.type === "MemberExpression") {
+    return isStdioMemberExpression(expr, sourceCode);
+  }
+  if (expr.type !== "Identifier" || visited.has(expr.name)) {
+    return false;
+  }
+  if (isDestructuredStdioBinding(expr, sourceCode)) return true;
+  const init = constInitializer(sourceCode, expr);
+  if (!init) return false;
+  visited.add(expr.name);
+  return isChildProcessStdioStream(init, sourceCode, visited);
+}
+
+function hasUntypedHandlerStreamParam(expr, sourceCode, filename) {
+  if (expr.type !== "Identifier") return false;
+  const def = findVariable(sourceCode, expr)?.defs?.[0];
+  if (def?.type !== "Parameter") return false;
+  const ann = bindingTypeAnnotation(def);
+  if (ann && ann.type !== "TSAnyKeyword" && ann.type !== "TSUnknownKeyword") {
+    return (
+      ann.type === "TSTypeReference" &&
+      ann.typeName?.type === "Identifier" &&
+      INBOUND_STREAM_TYPE_RE.test(ann.typeName.name)
+    );
+  }
+  const enclosingFunction = nearestFunction(expr);
+  const handlerName = enclosingFunction
+    ? functionNameOf(enclosingFunction)
+    : "";
+  const effectiveFilename =
+    filename || (sourceCode.ast?.filePath ?? "").replaceAll("\\", "/");
+  return (
+    SERVER_HANDLER_NAME_RE.test(handlerName) ||
+    /(?:^|\/)(?:route|server|handler|api)\b/u.test(effectiveFilename)
+  );
+}
+
+function isRequestLikeStream(
+  expression,
+  sourceCode,
+  filename = "",
+  visited = new Set()
+) {
+  const expr = unwrapExpression(expression);
+  if (!expr) return false;
+  if (isChildProcessStdioStream(expr, sourceCode)) return false;
+  if (isInboundRequestReceiver(expr, sourceCode, filename)) return true;
   if (
     expr.type === "MemberExpression" &&
     !expr.computed &&
     expr.property?.name === "body" &&
-    isInboundRequestReceiver(expr.object, sourceCode)
+    isInboundRequestReceiver(expr.object, sourceCode, filename)
   ) {
     return true;
   }
+  if (expr.type === "Identifier" && !visited.has(expr.name)) {
+    const init = constInitializer(sourceCode, expr);
+    if (init) {
+      visited.add(expr.name);
+      if (isRequestLikeStream(init, sourceCode, filename, visited)) {
+        return true;
+      }
+    }
+  }
   const typeTexts = resolvedTypeTexts(expr, sourceCode);
-  return Boolean(
-    typeTexts?.some((text) =>
-      /^(?:IncomingMessage|Http2ServerRequest|Readable|ReadableStream)$/u.test(
-        text
-      )
-    )
-  );
+  const hasConcreteType =
+    typeTexts &&
+    typeTexts.length > 0 &&
+    !typeTexts.every((text) => text === "any" || text === "unknown");
+  if (hasConcreteType) {
+    return typeTexts.some((text) => INBOUND_STREAM_TYPE_RE.test(text));
+  }
+  return hasUntypedHandlerStreamParam(expr, sourceCode, filename);
 }
 
 function collectStreamConsumers(node, consumers) {
@@ -263,7 +361,7 @@ function isStreamConsumerCall(node, consumers) {
   );
 }
 
-function isRequestStreamReader(expression, sourceCode) {
+function isRequestStreamReader(expression, sourceCode, filename = "") {
   const expr = unwrapExpression(expression);
   if (!expr) return false;
   if (expr.type === "Identifier") {
@@ -274,7 +372,7 @@ function isRequestStreamReader(expression, sourceCode) {
       defInit?.type === "CallExpression" &&
       staticPropertyName(defInit.callee) === "getReader" &&
       defInit.callee?.type === "MemberExpression" &&
-      isRequestLikeStream(defInit.callee.object, sourceCode)
+      isRequestLikeStream(defInit.callee.object, sourceCode, filename)
     ) {
       return true;
     }
@@ -287,7 +385,7 @@ function isRequestStreamReader(expression, sourceCode) {
   );
 }
 
-function whileReadsRequestStream(loopNode, sourceCode) {
+function whileReadsRequestStream(loopNode, sourceCode, filename = "") {
   return (
     findDescendant(
       loopNode.body,
@@ -298,7 +396,7 @@ function whileReadsRequestStream(loopNode, sourceCode) {
           call?.type === "CallExpression" &&
           staticPropertyName(call.callee) === "read" &&
           call.callee?.type === "MemberExpression" &&
-          isRequestStreamReader(call.callee.object, sourceCode)
+          isRequestStreamReader(call.callee.object, sourceCode, filename)
         );
       },
       (cand) => !isFunctionLike(cand)
@@ -306,11 +404,17 @@ function whileReadsRequestStream(loopNode, sourceCode) {
   );
 }
 
-function checkCallExpression(node, streamConsumers, sourceCode, context) {
+function checkCallExpression({
+  node,
+  streamConsumers,
+  sourceCode,
+  filename,
+  context,
+}) {
   if (
     isStreamConsumerCall(node, streamConsumers) &&
     node.arguments.length >= 1 &&
-    isRequestLikeStream(node.arguments[0], sourceCode)
+    isRequestLikeStream(node.arguments[0], sourceCode, filename)
   ) {
     context.report({
       node,
@@ -329,7 +433,7 @@ function checkCallExpression(node, streamConsumers, sourceCode, context) {
     return;
   }
   const receiver = unwrapAwaitedExpression(callee.object);
-  if (!isInboundRequestReceiver(receiver, sourceCode)) return;
+  if (!isInboundRequestReceiver(receiver, sourceCode, filename)) return;
   context.report({
     node,
     message: `Unbounded inbound request read \`.${callee.property.name}()\` has no byte limit; read through a shared bounded body reader that rejects oversized payloads (413).`,
@@ -355,11 +459,17 @@ export default {
         collectStreamConsumers(node, streamConsumers);
       },
       CallExpression(node) {
-        checkCallExpression(node, streamConsumers, sourceCode, context);
+        checkCallExpression({
+          node,
+          streamConsumers,
+          sourceCode,
+          filename,
+          context,
+        });
       },
       ForOfStatement(node) {
         if (!node.await) return;
-        if (!isRequestLikeStream(node.right, sourceCode)) return;
+        if (!isRequestLikeStream(node.right, sourceCode, filename)) return;
         if (loopAccumulatesChunks(node) && !hasByteCapInLoop(node)) {
           context.report({
             node,
@@ -369,7 +479,7 @@ export default {
         }
       },
       WhileStatement(node) {
-        if (!whileReadsRequestStream(node, sourceCode)) return;
+        if (!whileReadsRequestStream(node, sourceCode, filename)) return;
         if (loopAccumulatesChunks(node) && !hasByteCapInLoop(node)) {
           context.report({
             node,

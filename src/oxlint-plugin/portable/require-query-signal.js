@@ -1,5 +1,9 @@
 import { isRuleFile, scopeProperties } from "../shared/rule-scope.js";
-import { constInitializer, findVariable } from "../shared/scope.js";
+import {
+  constInitializer,
+  findVariable,
+  isNullishNode,
+} from "../shared/scope.js";
 import {
   getImportedName,
   getPropertyName,
@@ -229,6 +233,23 @@ const objectPropertyExpression = (node, name) => {
   );
   return property?.value ?? null;
 };
+const isInsideFinallyBlock = (node, owner) => {
+  let current = node;
+  while (current && current !== owner) {
+    const parent = current.parent;
+    if (parent?.type === "TryStatement" && parent.finalizer === current) {
+      return true;
+    }
+    current = parent;
+  }
+  return false;
+};
+
+const hasExplicitFetchSignal = (node) => {
+  const signalExpr = objectPropertyExpression(node.arguments?.at(1), "signal");
+  return Boolean(signalExpr && !isNullishNode(signalExpr));
+};
+
 const callThreadsSignal = ({ bindingName, kind, node, sourceCode = null }) => {
   const call = isAstNode(node) && node.type === "CallExpression" ? node : null;
   const argumentsList =
@@ -350,6 +371,13 @@ class QuerySignalAnalysis {
     }
     const owner = nearestEnclosingFunction(node);
     if (!isAstNode(owner)) {
+      return;
+    }
+    if (
+      kind === "fetch" &&
+      isInsideFinallyBlock(node, owner) &&
+      hasExplicitFetchSignal(node)
+    ) {
       return;
     }
     if (!isQueryFnFunction(owner)) {

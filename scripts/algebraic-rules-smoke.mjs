@@ -11,6 +11,7 @@ import { createEslintConfig, createOxlintConfig } from "../src/index.js";
 const astBadSource = `
 import { timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { buffer as consumeBodyBuffer } from "node:stream/consumers";
 import { z } from "zod";
 import { DevTools } from "jotai-devtools";
 
@@ -144,11 +145,35 @@ function DetailChip({ user, userName }: { user: { id: string; name: string }; us
 export async function unthreadedAbortFetch(url: string, signal: AbortSignal) {
   return fetch(url, { method: "GET" });
 }
+
+export async function finallyUnsignaledFetch(url: string, signal: AbortSignal) {
+  try {
+    return await fetch(url, { method: "GET", signal });
+  } finally {
+    await fetch(url, { method: "DELETE" });
+  }
+}
+
+export async function normalPathDroppedSignalFetch(
+  url: string,
+  signal: AbortSignal
+) {
+  return fetch(url, { method: "GET", signal: AbortSignal.timeout(5000) });
+}
+
+export async function POST(stream) {
+  return consumeBodyBuffer(stream);
+}
+
+export async function readInboundReqBodyStream(req: Request) {
+  return consumeBodyBuffer(req.body!);
+}
 `;
 
 const astGoodSource = `
 import { createHash, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { buffer as readChildBuffer } from "node:stream/consumers";
 import { useMemo } from "react";
 import type { DevToolsProps } from "jotai-devtools";
 import { z } from "zod";
@@ -217,6 +242,31 @@ function VirtualList({ data }: { data: Array<{ id: string }>; "data-row-count": 
 export async function threadedAbortFetch(url: string, signal: AbortSignal) {
   const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
   return fetch(url, { method: "GET", signal: requestSignal });
+}
+
+export async function finallyExplicitSignalFetch(
+  url: string,
+  signal: AbortSignal
+) {
+  try {
+    return await fetch(url, { method: "GET", signal });
+  } finally {
+    await fetch(url, {
+      method: "DELETE",
+      signal: AbortSignal.timeout(5000),
+    });
+  }
+}
+
+export async function readChildProcessStdioGood(child: {
+  stdout: AsyncIterable<Uint8Array>;
+  stderr: AsyncIterable<Uint8Array>;
+}) {
+  const [stdoutBytes, stderrBytes] = await Promise.all([
+    readChildBuffer(child.stdout),
+    readChildBuffer(child.stderr),
+  ]);
+  return { stdoutBytes, stderrBytes };
 }
 
 export function distinctWhitespace({
@@ -346,6 +396,8 @@ export const privateWorkflowSample: PrivateWorkflowState = "open";
 `;
 
 const typedAlgebraicBadSource = `
+import type { IncomingMessage } from "node:http";
+import { buffer as consumeTypedBuffer } from "node:stream/consumers";
 import { z } from "zod";
 import {
   type FakeD1Database,
@@ -385,6 +437,14 @@ export const erasedGeneric = identityBox<Record<string, unknown>>({ ok: true });
 
 export async function unboundedInboundHandler(request: Request) {
   return request.json();
+}
+
+export async function unboundedIncomingMessage(req: IncomingMessage) {
+  return consumeTypedBuffer(req);
+}
+
+export async function unboundedRequestBodyStream(request: Request) {
+  return consumeTypedBuffer(request.body!);
 }
 
 export async function fakeCapForAwaitLoop(request: Request) {
@@ -430,6 +490,9 @@ export function OverloadedEntityLeaf({ entity }: { entity: RichDomainEntity }) {
 `;
 
 const typedAlgebraicGoodSource = `
+import { spawn } from "node:child_process";
+import type { Readable } from "node:stream";
+import { buffer as readTypedBuffer } from "node:stream/consumers";
 import { z } from "zod";
 import {
   type FakeD1Database,
@@ -488,6 +551,19 @@ export async function realCapInboundLoop(request: Request) {
   } finally {
     reader.releaseLock();
   }
+}
+
+export async function readSpawnStdioGood(cmd: string) {
+  const child = spawn(cmd, [], { stdio: ["ignore", "pipe", "pipe"] });
+  const [stdout, stderr] = await Promise.all([
+    readTypedBuffer(child.stdout),
+    readTypedBuffer(child.stderr),
+  ]);
+  return { stdout, stderr };
+}
+
+export async function readNonIncomingReadableGood(stream: Readable) {
+  return readTypedBuffer(stream);
 }
 
 export function ToggleLeaf({
@@ -556,6 +632,7 @@ const expectedAstBadRules = [
   "antidrift/no-pass-through-parameters",
   "antidrift/require-query-key-factory",
   "antidrift/require-query-signal",
+  "antidrift/require-bounded-body-read",
   "antidrift/no-static-devtools-import",
 ];
 
@@ -661,10 +738,15 @@ function assertLayerDirectionAndConfine(projectDir, oxlintBin, repoRoot) {
 }
 
 function writeTypedAlgebraicFiles(projectDir, repoRoot) {
-  mkdirSync(join(projectDir, "node_modules"), { recursive: true });
+  mkdirSync(join(projectDir, "node_modules/@types"), { recursive: true });
   symlinkSync(
     resolve(repoRoot, "node_modules/zod"),
     join(projectDir, "node_modules/zod"),
+    "dir"
+  );
+  symlinkSync(
+    resolve(repoRoot, "node_modules/@types/node"),
+    join(projectDir, "node_modules/@types/node"),
     "dir"
   );
   writeFileSync(
@@ -756,9 +838,10 @@ async function runTypedAlgebraicChecks(projectDir, repoRoot) {
   const boundedReadHits = badReport.messages.filter(
     (diag) => diag.ruleId === "antidrift/require-bounded-body-read"
   );
-  assert.ok(
-    boundedReadHits.length >= 3,
-    `Expected require-bounded-body-read on request.json(), fakeCapForAwaitLoop, and fakeCapInboundLoop, got: ${JSON.stringify(boundedReadHits)}`
+  assert.equal(
+    boundedReadHits.length,
+    5,
+    `Expected 5 require-bounded-body-read hits (request.json(), IncomingMessage, Request.body, fakeCapForAwaitLoop, fakeCapInboundLoop), got: ${JSON.stringify(boundedReadHits)}`
   );
   const tombstoneHits = badReport.messages.filter(
     (diag) =>
@@ -813,6 +896,26 @@ function assertAstBadDiagnostics(badDiags) {
     redundantGuardHits.length,
     2,
     `Expected 2 no-redundant-guard diagnostics (block + switch case), got: ${JSON.stringify(redundantGuardHits)}`
+  );
+  const querySignalHits = badDiags.filter(
+    (diag) =>
+      diag.code === "antidrift(require-query-signal)" ||
+      diag.code === "antidrift/require-query-signal"
+  );
+  assert.equal(
+    querySignalHits.length,
+    3,
+    `Expected 3 require-query-signal diagnostics (unthreadedAbortFetch, finallyUnsignaledFetch, normalPathDroppedSignalFetch), got: ${JSON.stringify(querySignalHits)}`
+  );
+  const astBoundedReadHits = badDiags.filter(
+    (diag) =>
+      diag.code === "antidrift(require-bounded-body-read)" ||
+      diag.code === "antidrift/require-bounded-body-read"
+  );
+  assert.equal(
+    astBoundedReadHits.length,
+    2,
+    `Expected 2 AST require-bounded-body-read diagnostics (POST untyped stream + req.body), got: ${JSON.stringify(astBoundedReadHits)}`
   );
 }
 
