@@ -57,10 +57,16 @@ export function rootSymbols(symbol, checker) {
   const ts = getTypeScript();
   const isAlias = Boolean(ts && (symbol.flags & ts.SymbolFlags.Alias) !== 0);
   const target = !isAlias ? symbol : checker.getAliasedSymbol(symbol);
-  const roots = checker
-    .getRootSymbols(checker.getExportSymbolOfSymbol(target))
-    .map((root) => checker.getExportSymbolOfSymbol(root));
-  return [...new Set(roots)];
+  const exported = checker.getExportSymbolOfSymbol(target);
+  const roots = (exported.declarations ?? [])
+    .map((declaration) =>
+      declaration?.name
+        ? checker.getSymbolAtLocation(declaration.name)
+        : undefined
+    )
+    .filter(Boolean)
+    .map((resolved) => checker.getExportSymbolOfSymbol(resolved));
+  return [...new Set(roots.length > 0 ? roots : [exported])];
 }
 
 function bindingPropertySymbol(tsNode, checker) {

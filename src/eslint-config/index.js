@@ -38,13 +38,9 @@ export function createEslintConfig(options = {}) {
     presets,
     mode: typedOnly ? "typed" : "all",
   });
-  const enableProjectService = typedOnly || projectService === true;
-  const projectServiceOptions = {};
-  if (enableProjectService) {
-    projectServiceOptions.projectService = projectService ?? true;
-  } else if (projectService) {
-    projectServiceOptions.projectService = projectService;
-  }
+  const resolvedProjectService =
+    projectService ??
+    (typedOnly ? { EXPERIMENTAL_backend: "tsgo" } : undefined);
   return {
     name: typedOnly ? "antidrift/typed" : "antidrift/recommended",
     ...(Array.isArray(files) && files.length > 0 ? { files: [...files] } : {}),
@@ -53,7 +49,9 @@ export function createEslintConfig(options = {}) {
       parser: tsParser,
       parserOptions: {
         ecmaFeatures: { jsx: true },
-        ...projectServiceOptions,
+        ...(resolvedProjectService
+          ? { projectService: resolvedProjectService }
+          : {}),
         ...(tsconfigRootDir ? { tsconfigRootDir } : {}),
       },
     },

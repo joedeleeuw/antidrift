@@ -794,7 +794,7 @@ function createTypedSmokeEslint(projectDir) {
         languageOptions: {
           parser: tsParser,
           parserOptions: {
-            projectService: true,
+            projectService: { EXPERIMENTAL_backend: "tsgo" },
             tsconfigRootDir: projectDir,
             ecmaFeatures: { jsx: true },
           },

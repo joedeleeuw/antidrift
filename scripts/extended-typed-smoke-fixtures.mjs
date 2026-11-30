@@ -63,6 +63,18 @@ export const DemoAccountSubsetSchema = z
     createdAt: z.number(),
   })
   .strict();
+
+export interface LocalInternalOnlyMetric {
+  internalBucketId: string;
+  internalSequence: number;
+  internalChecksum: string;
+}
+
+export interface LocalUnexportedModuleDetail {
+  unexportedToken: string;
+  unexportedEpoch: number;
+  unexportedScope: string;
+}
 `;
 
 export const extendedTypedBadSource = `
@@ -133,20 +145,45 @@ export const extendedTypedBadDiagnostics = [
   },
 ];
 
-export function writeDemoSdkFixture(workDir) {
-  mkdirSync(join(workDir, "node_modules/@demo/sdk"), { recursive: true });
-  writeFileSync(
-    join(workDir, "node_modules/@demo/sdk/package.json"),
+const DEMO_SDK_FILES = [
+  [
+    "package.json",
     JSON.stringify({
       name: "@demo/sdk",
       version: "1.0.0",
       types: "index.d.ts",
     }),
-    "utf8"
-  );
-  writeFileSync(
-    join(workDir, "node_modules/@demo/sdk/index.d.ts"),
-    `declare module "@demo/sdk" {
+  ],
+  [
+    "internal/metrics.d.ts",
+    `export interface DemoInternalMetric {
+  internalBucketId: string;
+  internalSequence: number;
+  internalChecksum: string;
+}
+`,
+  ],
+  [
+    "module-helpers.d.ts",
+    `import type { DemoInternalMetric } from "./internal/metrics";
+
+interface DemoUnexportedModuleDetail {
+  unexportedToken: string;
+  unexportedEpoch: number;
+  unexportedScope: string;
+}
+
+export type DemoPublicHandle = {
+  metric: DemoInternalMetric;
+  detail: DemoUnexportedModuleDetail;
+};
+`,
+  ],
+  [
+    "index.d.ts",
+    `import type { DemoPublicHandle } from "./module-helpers";
+
+declare module "@demo/sdk" {
   export type DemoAccountTier = "free" | "pro" | "enterprise";
   export interface DemoAccountRecord {
     accountId: string;
@@ -161,8 +198,16 @@ export function writeDemoSdkFixture(workDir) {
     amountCents: number;
     currency: string;
   }
+  export type DemoSdkHandle = DemoPublicHandle;
 }
 `,
-    "utf8"
-  );
+  ],
+];
+
+export function writeDemoSdkFixture(workDir) {
+  const root = join(workDir, "node_modules/@demo/sdk");
+  mkdirSync(join(root, "internal"), { recursive: true });
+  for (const [relativePath, declarationSource] of DEMO_SDK_FILES) {
+    writeFileSync(join(root, relativePath), declarationSource, "utf8");
+  }
 }

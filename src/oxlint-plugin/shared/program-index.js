@@ -24,7 +24,8 @@ const workspaceIndexCache = new Map();
 const programFastCache = new WeakMap();
 
 const DEFAULT_LIB_OR_NODE_TYPES_RE =
-  /\/typescript\/lib\/lib\.[^/]+\.d\.ts$|\/node_modules\/@types\/node\//u;
+  /\/(?:typescript|@typescript\/[^/]+)\/lib\/[^/]+\.d\.ts$|\/node_modules\/@types\/node\//u;
+const NODE_MODULES_PRIVATE_PATH_RE = /\/(?:_?internal|_?private)\//u;
 const BUILD_OUTPUT_RE = /(?:^|\/)(?:dist|build|coverage)\//u;
 const GENERATED_PATH_RE =
   /(?:^|\/)(?:_generated|__generated__|generated)\/|\.(?:gen|generated)\.[cm]?tsx?$/u;
@@ -54,6 +55,10 @@ function classifySourceFileOrigin(program, sourceFile) {
   const fileName = (sourceFile.fileName ?? "").replaceAll("\\", "/");
   if (!fileName || DEFAULT_LIB_OR_NODE_TYPES_RE.test(fileName)) return null;
   if (fileName.includes("/node_modules/")) {
+    const insideNodeModules = fileName.slice(
+      fileName.lastIndexOf("/node_modules/") + "/node_modules/".length
+    );
+    if (NODE_MODULES_PRIVATE_PATH_RE.test(`/${insideNodeModules}`)) return null;
     return "node_modules";
   }
   if (BUILD_OUTPUT_RE.test(fileName)) return null;
@@ -405,7 +410,13 @@ function extractAstUnionLiterals(statement) {
   return null;
 }
 
-function collectModuleDeclarationStatements(statements, ts, out, depth = 0) {
+function collectModuleDeclarationStatements(
+  statements,
+  ts,
+  out,
+  depth = 0,
+  requireExport = false
+) {
   if (!Array.isArray(statements) || depth > 2) return;
   for (const statement of statements) {
     if (
@@ -419,11 +430,12 @@ function collectModuleDeclarationStatements(statements, ts, out, depth = 0) {
         statement.body.statements,
         ts,
         out,
-        depth + 1
+        depth + 1,
+        true
       );
       continue;
     }
-    if (depth === 0 || (ts && isExported(ts, statement))) {
+    if ((!requireExport && depth === 0) || (ts && isExported(ts, statement))) {
       out.push(statement);
     }
   }
@@ -433,11 +445,16 @@ function indexAstStatementOwners(sourceFile, origin, snapshot) {
   const fileName = sourceFile.fileName.replaceAll("\\", "/");
   const sourceText = sourceFile.text ?? "";
   const ts = getTypeScript(fileName);
+  const requireExport = Boolean(
+    origin === "node_modules" && ts?.isExternalModule?.(sourceFile)
+  );
   const statements = [];
   collectModuleDeclarationStatements(
     sourceFile.statements ?? [],
     ts,
-    statements
+    statements,
+    0,
+    requireExport
   );
   for (const statement of statements) {
     const unionLiterals = extractAstUnionLiterals(statement);

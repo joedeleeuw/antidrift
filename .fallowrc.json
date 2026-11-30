@@ -1,5 +1,6 @@
 {
   "$schema": "https://unpkg.com/fallow@latest/schema.json",
+  "ignoreDependencies": ["@typescript/native"],
   "rules": {
     "unused-files": "error",
     "unused-exports": "error",

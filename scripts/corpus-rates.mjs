@@ -455,9 +455,12 @@ function scanRepoAst(target, relFiles, configFile, stats, scanOptions) {
 }
 
 async function createWorkerEslint(repoDir, payload) {
+  const tsgoProjectService = payload.typed
+    ? { EXPERIMENTAL_backend: "tsgo" }
+    : false;
   const parserOptions = payload.typed
     ? {
-        projectService: true,
+        projectService: tsgoProjectService,
         tsconfigRootDir: repoDir,
         ecmaFeatures: { jsx: true },
       }
@@ -475,7 +478,7 @@ async function createWorkerEslint(repoDir, payload) {
       createEslintConfig({
         files: ["**/*.{ts,tsx,mts,cts}"],
         typedOnly: payload.typed && antidriftSlugs.size === 0,
-        projectService: payload.typed,
+        projectService: tsgoProjectService,
         presets:
           antidriftSlugs.size > 0 || payload.presets === "all" ? ["all"] : [],
         rules: selectedRuleOverrides(antidriftSlugs),

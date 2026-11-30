@@ -418,7 +418,7 @@ async function verifyPackedTypedConsumer({
         languageOptions: {
           parser: tsParser,
           parserOptions: {
-            projectService: true,
+            projectService: { EXPERIMENTAL_backend: "tsgo" },
             tsconfigRootDir: consumerDir,
           },
         },

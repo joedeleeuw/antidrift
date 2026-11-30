@@ -631,7 +631,7 @@ function createTypedEslint(workDir) {
         files: ["**/*.{ts,tsx}"],
         typedOnly: false,
         presets: ["all"],
-        projectService: true,
+        projectService: { EXPERIMENTAL_backend: "tsgo" },
         tsconfigRootDir: workDir,
       }),
       {
