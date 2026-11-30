@@ -285,6 +285,59 @@ function extractValueFallbackTernary(node, sourceCode) {
   return { presentBranch, fallbackBranch };
 }
 
+function isEmptyContainerLiteral(node) {
+  const expr = unwrapExpression(node);
+  return (
+    (expr?.type === "ObjectExpression" && expr.properties.length === 0) ||
+    (expr?.type === "ArrayExpression" && expr.elements.length === 0)
+  );
+}
+
+function isEmptyContainerFallback(node, sourceCode) {
+  const expr = unwrapExpression(node);
+  if (
+    expr?.type === "LogicalExpression" &&
+    (expr.operator === "??" || expr.operator === "||")
+  ) {
+    return isEmptyContainerLiteral(expr.right);
+  }
+  if (expr?.type === "Identifier") {
+    const def = findVariable(sourceCode, expr)?.defs?.[0];
+    return Boolean(
+      def?.name?.parent?.type === "AssignmentPattern" &&
+      def.name.parent.left === def.name &&
+      isEmptyContainerLiteral(def.name.parent.right)
+    );
+  }
+  return false;
+}
+
+function identifierHasPriorFallback(identifier, sourceCode, depth = 0) {
+  const definition = findVariable(sourceCode, identifier)?.defs?.[0];
+  if (!definition) return false;
+  if (
+    definition.name?.parent?.type === "AssignmentPattern" &&
+    definition.name.parent.left === definition.name
+  ) {
+    return true;
+  }
+  if (
+    definition.type !== "Variable" ||
+    definition.node?.type !== "VariableDeclarator" ||
+    definition.parent?.kind !== "const" ||
+    !definition.node.init
+  ) {
+    return false;
+  }
+  if (
+    definition.node.id?.type !== "Identifier" &&
+    isEmptyContainerFallback(definition.node.init, sourceCode)
+  ) {
+    return false;
+  }
+  return isValueFallbackExpression(definition.node.init, sourceCode, depth + 1);
+}
+
 function isValueFallbackExpression(node, sourceCode, depth = 0) {
   if (depth > 4) return false;
   const expr = unwrapExpression(node);
@@ -299,10 +352,7 @@ function isValueFallbackExpression(node, sourceCode, depth = 0) {
     return true;
   }
   if (expr.type === "Identifier") {
-    const init = constInitializer(sourceCode, expr);
-    return init
-      ? isValueFallbackExpression(init, sourceCode, depth + 1)
-      : false;
+    return identifierHasPriorFallback(expr, sourceCode, depth);
   }
   return false;
 }
@@ -455,8 +505,7 @@ function checkLogicalFallbackChain(node, context) {
   const hasChainedOperators = operators.length >= 2;
   const hasFallbackLeaf = leaves.some((leaf) => {
     if (leaf?.type === "Identifier") {
-      const init = constInitializer(sourceCode, leaf);
-      return init ? isValueFallbackExpression(init, sourceCode) : false;
+      return identifierHasPriorFallback(leaf, sourceCode);
     }
     return extractValueFallbackTernary(leaf, sourceCode) !== null;
   });

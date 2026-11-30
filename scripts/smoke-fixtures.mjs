@@ -109,7 +109,8 @@ export function readDisjoint(entry: DisjointSharedFields) {
 
 interface Options { timeout: number; retries: number; }
 export function configureOptions(supplied: Partial<Options>, defaults: Options) {
-  const options = { timeout: supplied.timeout ?? defaults.timeout, retries: supplied.retries ?? defaults.retries };
+  const { timeout, retries } = supplied ?? {};
+  const options = { timeout: timeout ?? defaults.timeout, retries: retries ?? defaults.retries };
   return options;
 }
 interface CreateTask { id: string; title: string; }
@@ -393,6 +394,15 @@ export function resolveChainedFallback(a?: string, b?: string, c?: string) {
   const viaTernary = a != null ? a : b != null ? b : c;
   const viaFind = [a, b, c].find(Boolean);
   return (a ?? b ?? c) || viaTernary || viaFind;
+}
+
+export function resolveDestructuredChainedFallback(
+  primary?: { mode?: string },
+  secondary?: { mode?: string }
+) {
+  const { mode = "auto" } = primary ?? {};
+  const { mode: inherited } = primary ?? secondary ?? {};
+  return [mode ?? "manual", inherited ?? "manual"];
 }
 
 export function loadItemsSwallowingError(run: () => string[]): string[] {
