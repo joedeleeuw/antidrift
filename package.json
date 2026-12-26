@@ -24,7 +24,6 @@
     "access": "public",
     "registry": "https://registry.npmjs.org/"
   },
-  "packageManager": "pnpm@12.16.1",
   "engines": {
     "node": ">=26"
   },
