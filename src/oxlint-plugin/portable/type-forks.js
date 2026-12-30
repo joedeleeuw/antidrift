@@ -306,12 +306,7 @@ function checkProgramOwner(context, declaration, fieldNames, fieldBlocks) {
   const owners = bucket.filter(
     (owner) =>
       isAcceptedOwner(owner, declaration, filename, index, fieldNames.length) &&
-      hasExactSamePropertyTypes(
-        declaration,
-        owner,
-        fieldNames,
-        context.sourceCode
-      )
+      hasExactSamePropertyTypes(declaration, owner, fieldNames, context)
   );
   if (owners.length === 0 || owners.length + 1 < fieldBlocks.minOccurrences) {
     return false;

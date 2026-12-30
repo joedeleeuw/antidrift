@@ -83,10 +83,14 @@ export function hasExactSamePropertyTypes(
   declaration,
   owner,
   fieldNames,
-  sourceCode
+  context
 ) {
+  const { sourceCode } = context;
   const services = getTypeServices(sourceCode);
-  if (!services || !(owner.propTypes instanceof Map)) return true;
+  if (!services) return true;
+  if (!(owner.propTypes instanceof Map)) {
+    return canImport(ruleFilename(context), owner.fileName);
+  }
   const typeNode =
     declaration.type === "VariableDeclarator"
       ? declaration.init
@@ -117,18 +121,39 @@ function extractNodeModulesPackageName(fileName) {
   return parts[0] ?? null;
 }
 
+function declaredDependencies({
+  dependencies,
+  devDependencies,
+  peerDependencies,
+  optionalDependencies,
+}) {
+  return new Set(
+    [
+      dependencies,
+      devDependencies,
+      peerDependencies,
+      optionalDependencies,
+    ].flatMap((group) => Object.keys(group ?? {}))
+  );
+}
+
+function canImport(fromFileName, ownerFileName) {
+  const from = packageOwner(fromFileName);
+  const owner = packageOwner(ownerFileName);
+  return (
+    !from ||
+    !owner ||
+    from.directory === owner.directory ||
+    declaredDependencies(from.manifest).has(owner.manifest.name)
+  );
+}
+
 export function isDeclaredNodeModulesOwner(ownerFileName, candidateFileName) {
   const pkgName = extractNodeModulesPackageName(ownerFileName);
   if (!pkgName) return false;
   const ownerPkg = packageOwner(candidateFileName);
   if (!ownerPkg?.manifest) return true;
-  const manifest = ownerPkg.manifest;
-  const deps = new Set([
-    ...Object.keys(manifest.dependencies ?? {}),
-    ...Object.keys(manifest.devDependencies ?? {}),
-    ...Object.keys(manifest.peerDependencies ?? {}),
-    ...Object.keys(manifest.optionalDependencies ?? {}),
-  ]);
+  const deps = declaredDependencies(ownerPkg.manifest);
   const typesName = pkgName.startsWith("@")
     ? `@types/${pkgName.slice(1).replace("/", "__")}`
     : `@types/${pkgName}`;
@@ -166,12 +191,7 @@ export function checkSubsetOrWidenedOwner(context, declaration, fieldNames) {
       candidate.fields.length > fieldNames.length &&
       fieldNames.every((field) => candidate.fieldSet.has(field)) &&
       eligibleOwner(candidate) &&
-      hasExactSamePropertyTypes(
-        declaration,
-        candidate,
-        fieldNames,
-        context.sourceCode
-      )
+      hasExactSamePropertyTypes(declaration, candidate, fieldNames, context)
   );
   if (!owner) return false;
   const subjectKind =

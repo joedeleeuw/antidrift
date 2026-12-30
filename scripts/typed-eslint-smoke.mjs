@@ -622,7 +622,7 @@ function writeTypedProject(workDir, repoRoot) {
   return { typedGoodFile, typedBadFile };
 }
 
-function createTypedEslint(workDir) {
+export function createTypedEslint(workDir) {
   return new ESLint({
     cwd: workDir,
     overrideConfigFile: true,

@@ -34,6 +34,7 @@ import {
 } from "./smoke-fixtures.mjs";
 import { runSwallowedFailureOptInSmoke } from "./swallowed-failure-smoke.mjs";
 import { runTypedEslintSmoke } from "./typed-eslint-smoke.mjs";
+import { verifyUnloadedOwnersNeedImport } from "./unloaded-owner-smoke.mjs";
 import { runVagueNamesSmoke } from "./vague-names-smoke.mjs";
 
 const repoRoot = resolve(import.meta.dirname, "..");
@@ -331,6 +332,7 @@ try {
     expectedRules,
     expectedDiagnostics,
   });
+  await verifyUnloadedOwnersNeedImport(join(workDir, "unloaded-owners"));
 
   const packOut = execFileSync(
     "pnpm",
