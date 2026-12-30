@@ -30,11 +30,20 @@ export function getTypeScript(baseDir) {
   return ts;
 }
 
-const typeCheckerBySourceCode = new WeakMap();
+const servicesBySourceCode = new WeakMap();
+const filesByProgram = new WeakMap();
+
+export function programSourceFiles(program) {
+  return filesByProgram.getOrInsertComputed(program, () =>
+    program.getSourceFiles()
+  );
+}
 
 export function getTypeServices(sourceCode) {
   const services = sourceCode?.parserServices;
   if (!services?.program || !services.esTreeNodeToTSNodeMap) return null;
+  const cached = servicesBySourceCode.get(sourceCode);
+  if (cached) return cached;
   const baseDir =
     typeof services.program.getCurrentDirectory === "function"
       ? services.program.getCurrentDirectory()
@@ -45,17 +54,16 @@ export function getTypeServices(sourceCode) {
       `@joedeleeuw/antidrift: Parser services contain TypeScript program but 'typescript' could not be resolved from ${baseDir} or plugin imports. Please declare 'typescript' as a dependency in your project.`
     );
   }
-  let checker = typeCheckerBySourceCode.get(sourceCode);
-  if (!checker) {
-    checker = services.program.getTypeChecker();
-    typeCheckerBySourceCode.set(sourceCode, checker);
-  }
-  return {
-    checker,
+  const resolved = {
+    checker: services.program.getTypeChecker(),
+    types: new WeakMap(),
+    declarationFiles: new WeakMap(),
     nodeMap: services.esTreeNodeToTSNodeMap,
     program: services.program,
     ts: tsInstance,
   };
+  servicesBySourceCode.set(sourceCode, resolved);
+  return resolved;
 }
 
 export function hasTypeChecker(sourceCode) {
@@ -66,17 +74,21 @@ export function getResolvedType(node, sourceCode) {
   const services = getTypeServices(sourceCode);
   const tsNode = node ? services?.nodeMap.get(node) : null;
   if (!tsNode) return null;
+  return services.types.getOrInsertComputed(node, () =>
+    resolveType(node, tsNode, services)
+  );
+}
+
+function resolveType(node, tsNode, services) {
   if (
     typeof node.type === "string" &&
     node.type.startsWith("TS") &&
     typeof services.checker.getTypeFromTypeNode === "function"
   ) {
     const fromTypeNode = services.checker.getTypeFromTypeNode(tsNode);
-    const tsInstance = getTypeScript();
     if (
       fromTypeNode &&
-      tsInstance &&
-      (fromTypeNode.flags & tsInstance.TypeFlags.Any) === 0
+      (fromTypeNode.flags & services.ts.TypeFlags.Any) === 0
     ) {
       return fromTypeNode;
     }
@@ -139,8 +151,16 @@ export function resolvedDeclarationFiles(node, sourceCode) {
   const services = getTypeServices(sourceCode);
   const tsNode = node ? services?.nodeMap.get(node) : null;
   if (!tsNode || !services) return [];
-  const { checker } = services;
-  const type = getResolvedType(node, sourceCode);
+  return services.declarationFiles.getOrInsertComputed(node, () =>
+    declarationFiles(
+      getResolvedType(node, sourceCode),
+      tsNode,
+      services.checker
+    )
+  );
+}
+
+function declarationFiles(type, tsNode, checker) {
   const symbols = typeConstituents(type).flatMap((constituent) => [
     namedSymbol(constituent?.aliasSymbol),
     namedSymbol(constituent?.getSymbol?.()),

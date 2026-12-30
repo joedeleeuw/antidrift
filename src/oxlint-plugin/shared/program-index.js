@@ -1,6 +1,10 @@
 import { existsSync } from "node:fs";
 
-import { getTypeServices, getTypeScript } from "./type-services.js";
+import {
+  getTypeServices,
+  getTypeScript,
+  programSourceFiles,
+} from "./type-services.js";
 import { isTestFile } from "./scope.js";
 import {
   addSetEntry,
@@ -651,11 +655,11 @@ function walkSourceFileNode(tsNode, walkContext) {
   recordEffectSignal(snapshot, tsNode, ts);
   if (!inTestFile) {
     recordUnexportedUnionNode(tsNode, snapshot, ts);
+    recordImplementedSeams(tsNode, checker, snapshot, ts);
   }
   if (typeof tsNode.name?.text === "string" && tsNode.parent?.statements) {
     snapshot.declaredNames.add(tsNode.name.text);
   }
-  recordImplementedSeams(tsNode, checker, snapshot, ts);
   const argCount = recordCallNode(tsNode, inTestFile, snapshot);
   if (argCount !== null) {
     bumpCallStats(
@@ -670,10 +674,10 @@ function walkSourceFileNode(tsNode, walkContext) {
   }
 }
 
-function buildSourceFileSnapshot(sourceFile, origin, checker) {
+function buildSourceFileSnapshot(sourceFile, origin, checker, signature) {
   const fileName = sourceFile.fileName.replaceAll("\\", "/");
   const snapshot = createEmptyFileSnapshot(fileName, origin, false);
-  snapshot.signature = contentSignature(sourceFile.text ?? "");
+  snapshot.signature = signature;
   if (origin === "node_modules") {
     indexAstStatementOwners(sourceFile, origin, snapshot);
     return snapshot;
@@ -825,7 +829,7 @@ function syncProgramIntoWorkspace(program, checker, workspaceState) {
     workspaceState,
     ORIGIN_PRIORITY.package
   );
-  const sourceFiles = program.getSourceFiles?.() ?? [];
+  const sourceFiles = programSourceFiles(program);
   const activeSourceFiles = new Set();
   for (const sourceFile of sourceFiles) {
     const origin = classifySourceFileOrigin(program, sourceFile);
@@ -837,7 +841,12 @@ function syncProgramIntoWorkspace(program, checker, workspaceState) {
     if (existing && existing.signature === signature && !existing.astOnly) {
       continue;
     }
-    const snapshot = buildSourceFileSnapshot(sourceFile, origin, checker);
+    const snapshot = buildSourceFileSnapshot(
+      sourceFile,
+      origin,
+      checker,
+      signature
+    );
     workspaceState.fileSnapshots.set(fileName, snapshot);
     changed = true;
   }
@@ -863,8 +872,9 @@ function syncProgramIntoWorkspace(program, checker, workspaceState) {
 export function getProgramIndex(sourceCode) {
   const services = getTypeServices(sourceCode);
   if (!services?.program) return null;
-  const workspaceState = getWorkspaceState(services.program);
   const fast = programFastCache.get(services.program);
+  const workspaceState =
+    fast?.workspaceState ?? getWorkspaceState(services.program);
   if (fast && fast.version === workspaceState.version) {
     return fast.index;
   }
@@ -874,6 +884,7 @@ export function getProgramIndex(sourceCode) {
     workspaceState
   );
   programFastCache.set(services.program, {
+    workspaceState,
     version: workspaceState.version,
     index,
   });

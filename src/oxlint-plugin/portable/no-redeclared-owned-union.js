@@ -14,6 +14,7 @@ import {
   isSchemaLiteralCall,
   isSchemaObjectOrExtendCall,
   isSchemaUnionCall,
+  isUnionSchemaMethod,
   objectSchemaTagPairs,
   resolveSchemaBuilderCall,
   schemaDiscriminantKeys,
@@ -363,16 +364,18 @@ export function checkSchemaExports(program, context) {
       unionDiscriminantPairs(binding.init, sourceCode, memberDeclarators)
     )
   );
+  if (unionPairs.size === 0) return;
   for (const binding of bindings) {
     const builder = resolveSchemaBuilderCall(
       unwrapExpression(binding.init),
-      sourceCode
+      sourceCode,
+      isObjectSchemaMethod
     );
     const hit =
       !memberDeclarators.has(binding) &&
       exportedName(binding) &&
       binding.parent.kind === "const" &&
-      isObjectSchemaMethod(builder?.method) &&
+      builder &&
       objectSchemaTagPairs(binding.init, sourceCode).find((entry) =>
         unionPairs.has(entry.pair)
       );
@@ -431,7 +434,15 @@ export function runtimeValidatorLiteralList(node, sourceCode) {
     );
     return tokens.every(Boolean) ? tokens : null;
   }
-  const builder = resolveSchemaBuilderCall(node, sourceCode);
+  const builder = resolveSchemaBuilderCall(
+    node,
+    sourceCode,
+    (method) =>
+      method === "enum" ||
+      method === "picklist" ||
+      method === "Literal" ||
+      isUnionSchemaMethod(method)
+  );
   if (!builder) return null;
   if (
     (builder.method === "enum" || builder.method === "picklist") &&
@@ -636,7 +647,9 @@ export function createOwnedUnionVisitors(context) {
       reportStatusLiteral(node, statuses, context);
     },
     CallExpression(node) {
-      return report(node, validatorMembers(node, sourceCode), callSite(node));
+      if (!owners.length) return false;
+      const members = validatorMembers(node, sourceCode);
+      return members ? report(node, members, callSite(node)) : false;
     },
   };
 }

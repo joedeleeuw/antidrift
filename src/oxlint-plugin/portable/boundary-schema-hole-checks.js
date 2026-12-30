@@ -193,9 +193,13 @@ function checkUnionSchemaWidening(node, builder, context) {
   }
 }
 
+const HOLE_METHODS = new Set(["any", "custom", "transform", "union", "or"]);
+
 export function checkUnvalidatedSchemaHole(node, context) {
   const sourceCode = context.sourceCode;
-  const builder = resolveSchemaBuilderCall(node, sourceCode);
+  const builder = resolveSchemaBuilderCall(node, sourceCode, (method) =>
+    HOLE_METHODS.has(method)
+  );
   if (!builder) return;
   const hasZodBranch =
     builder.method === "or" &&

@@ -1,6 +1,7 @@
 import { isExposedOutsideProgram } from "../shared/module-exposure.js";
 import {
   isMemberDispatchClosed,
+  programIndex,
   programReferences,
   rootSymbols,
 } from "../shared/program-references.js";
@@ -308,13 +309,9 @@ function ownedByParameter(member, parameter, services) {
 }
 
 function isOptionalMember(property, parameter, services) {
+  if ((property.flags & services.ts.SymbolFlags.Optional) === 0) return false;
   const declarations = property.declarations ?? [];
-  const ts = getTypeScript();
-  const isOptional = Boolean(
-    ts && (property.flags & ts.SymbolFlags.Optional) !== 0
-  );
   return (
-    isOptional &&
     declarations.length > 0 &&
     declarations.every(
       (member) =>
@@ -380,13 +377,28 @@ function objectParameterInputs(
   return [];
 }
 
-function optionalInputs(tsFunction, wrapped, services) {
+function inputCandidates(statement, services) {
+  return statementCandidates(statement).flatMap((candidate) => {
+    const tsFunction = services.nodeMap.get(candidate.fn);
+    const callableParameters = tsFunction.parameters.filter(
+      (parameter) =>
+        !(
+          services.ts.isIdentifier(parameter.name) &&
+          parameter.name.text === "this"
+        )
+    );
+    const canHaveInputs =
+      callableParameters.length === 1 ||
+      (candidate.wrapped && callableParameters.length > 0) ||
+      callableParameters.some(
+        (parameter) => parameter.questionToken || parameter.initializer
+      );
+    return canHaveInputs ? [{ ...candidate, callableParameters }] : [];
+  });
+}
+
+function optionalInputs({ callableParameters, wrapped }, services) {
   const { checker } = services;
-  const ts = services.ts ?? getTypeScript();
-  const callableParameters = tsFunction.parameters.filter(
-    (parameter) =>
-      !(ts && ts.isIdentifier(parameter.name) && parameter.name.text === "this")
-  );
   const inputs = [];
   const paramInputByIndex = new Map();
   for (const [position, parameter] of callableParameters.entries()) {
@@ -451,32 +463,32 @@ function exportState(candidate, services, exportsOfModule) {
   return { exported };
 }
 
-function provenSites(candidate, services, exportsOfModule) {
+function reportCandidate(context, candidate, services, exportsOfModule) {
   const { nodeMap } = services;
   const state = exportState(candidate, services, exportsOfModule);
   const exportName = nodeMap.get(candidate.exportNode);
-  if (!state || isExposedOutsideProgram(exportName, state.exported, services)) {
-    return [];
-  }
+  if (!state || (!state.exported && !programIndex(services).hasJsx)) return;
+  if (isExposedOutsideProgram(exportName, state.exported, services)) return;
   const name = nodeMap.get(candidate.nameNode);
-  if (
-    candidate.exportNode !== candidate.nameNode &&
-    !isMemberDispatchClosed(name, exportName, services)
-  ) {
-    return [];
-  }
+  let checkDispatch = candidate.exportNode !== candidate.nameNode;
+  const methodInputs = checkDispatch
+    ? optionalInputs(candidate, services)
+    : null;
+  if (methodInputs?.length === 0) return;
   const references = programReferences(name, services);
   const sites = references ? callSites(references) : [];
-  return state.exported || sites.some((site) => site.jsx) ? sites : [];
-}
-
-function reportCandidate(context, candidate, services, sites) {
-  const tsFunction = services.nodeMap.get(candidate.fn);
+  if (!sites.length || (!state.exported && !sites.some((site) => site.jsx))) {
+    return;
+  }
   const neverPassedGuards = new Set();
-  for (const input of optionalInputs(tsFunction, candidate.wrapped, services)) {
+  for (const input of methodInputs ?? optionalInputs(candidate, services)) {
     if (input.guardInput && neverPassedGuards.has(input.guardInput)) continue;
     const messageId = verdict(input, sites);
     if (!messageId) continue;
+    if (checkDispatch) {
+      if (!isMemberDispatchClosed(name, exportName, services)) return;
+      checkDispatch = false;
+    }
     if (messageId === "neverPassed") neverPassedGuards.add(input);
     context.report({
       loc: nodeLoc(input.node, context.sourceCode),
@@ -506,13 +518,14 @@ export default {
     if (!services) return {};
     return {
       Program(program) {
+        const candidates = program.body.flatMap((statement) =>
+          inputCandidates(statement, services)
+        );
+        if (!candidates.length) return;
         const tsSourceFile = services.nodeMap.get(program);
         const exportsOfModule = moduleExports(tsSourceFile, services.checker);
-        for (const candidate of program.body.flatMap(statementCandidates)) {
-          const sites = provenSites(candidate, services, exportsOfModule);
-          if (sites.length > 0) {
-            reportCandidate(context, candidate, services, sites);
-          }
+        for (const candidate of candidates) {
+          reportCandidate(context, candidate, services, exportsOfModule);
         }
       },
     };

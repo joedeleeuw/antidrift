@@ -1,5 +1,3 @@
-import { isTestFile } from "./scope.js";
-
 export function addSetEntry(map, key, entry) {
   if (!key) return;
   let bucket = map.get(key);
@@ -10,10 +8,18 @@ export function addSetEntry(map, key, entry) {
   bucket.add(entry);
 }
 
+const keysByChecker = new WeakMap();
+
 export function resolveSymbolKey(checker, tsNode) {
   if (!checker || !tsNode) return null;
-  let sym = checker.getSymbolAtLocation?.(tsNode);
-  if (!sym) return null;
+  const symbol = checker.getSymbolAtLocation?.(tsNode);
+  if (!symbol) return null;
+  const keys = keysByChecker.getOrInsertComputed(checker, () => new WeakMap());
+  return keys.getOrInsertComputed(symbol, (sym) => symbolKey(sym, checker));
+}
+
+function symbolKey(symbol, checker) {
+  let sym = symbol;
   if ((sym.flags & 2_097_152) !== 0 && checker.getAliasedSymbol) {
     const aliased = checker.getAliasedSymbol(sym);
     if (aliased && aliased.name !== "unknown") sym = aliased;
@@ -79,7 +85,7 @@ function isSeamImplementationNode(ts, tsNode) {
 }
 
 export function recordImplementedSeams(tsNode, checker, snapshot, ts) {
-  if (isTestFile(snapshot.fileName)) return;
+  if (!tsNode.heritageClauses && !tsNode.type) return;
   const label =
     typeof tsNode.name?.text === "string"
       ? tsNode.name.text

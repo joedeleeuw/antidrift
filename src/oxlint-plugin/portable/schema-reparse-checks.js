@@ -48,12 +48,12 @@ function schemaParseCall(node, sourceCode) {
     callee?.type !== "MemberExpression" ||
     callee.computed ||
     callee.property?.type !== "Identifier" ||
+    !REPARSE_METHODS.has(callee.property.name) ||
     !isSchemaReceiver(callee.object, sourceCode)
   ) {
     return null;
   }
   const method = callee.property.name;
-  if (!REPARSE_METHODS.has(method)) return null;
   return {
     method,
     returnsDecodedValue: DECODED_VALUE_METHODS.has(method),
@@ -773,8 +773,8 @@ function hasTranscodedRegistrationProperty(argNode, sourceCode) {
 function checkSchemaValidatorTranscoding(node, context) {
   const sourceCode = context.sourceCode;
   const directTranscode =
-    isValidatorCompilerCall(node, sourceCode) &&
-    node.arguments.some((arg) => isJsonSchemaExpression(arg, sourceCode));
+    node.arguments.some((arg) => isJsonSchemaExpression(arg, sourceCode)) &&
+    isValidatorCompilerCall(node, sourceCode);
   const registrationTranscode = node.arguments.some((arg) =>
     hasTranscodedRegistrationProperty(arg, sourceCode)
   );

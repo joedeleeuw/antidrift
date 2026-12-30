@@ -33,13 +33,13 @@ import {
 import { patternIdentifiers } from "./static-resolution.js";
 
 function checkJsonStringFields(node, context) {
-  const builder = resolveSchemaBuilderCall(node, context.sourceCode);
-  if (
-    builder?.method !== "object" ||
-    builder.args[0]?.type !== "ObjectExpression"
-  ) {
-    return;
-  }
+  if (node.arguments[0]?.type !== "ObjectExpression") return;
+  const builder = resolveSchemaBuilderCall(
+    node,
+    context.sourceCode,
+    (method) => method === "object"
+  );
+  if (!builder) return;
   for (const property of builder.args[0].properties) {
     const name = staticPropertyKey(property);
     if (
@@ -129,7 +129,12 @@ function isUnknownTypedIdentifier(ident, parameter, sourceCode) {
   return Boolean(resolved && ((resolved.flags ?? 0) & 2) !== 0);
 }
 
-function checkUnknownParameterBinding(ident, context, probeThreshold) {
+function checkUnknownParameterBinding(
+  ident,
+  parameter,
+  context,
+  probeThreshold
+) {
   const binding = findVariable(context.sourceCode, ident);
   if (!binding) return;
   let inCheckCount = 0;
@@ -139,7 +144,8 @@ function checkUnknownParameterBinding(ident, context, probeThreshold) {
     if (
       (parent?.type === "TSAsExpression" ||
         parent?.type === "TSTypeAssertion") &&
-      !isUnknownPreservingAssertionType(parent.typeAnnotation)
+      !isUnknownPreservingAssertionType(parent.typeAnnotation) &&
+      isUnknownTypedIdentifier(ident, parameter, context.sourceCode)
     ) {
       context.report({
         node: parent,
@@ -161,7 +167,11 @@ function checkUnknownParameterBinding(ident, context, probeThreshold) {
       inCheckCount += 1;
     }
   }
-  if (!hasInstanceofGuard && inCheckCount >= probeThreshold) {
+  if (
+    !hasInstanceofGuard &&
+    inCheckCount >= probeThreshold &&
+    isUnknownTypedIdentifier(ident, parameter, context.sourceCode)
+  ) {
     context.report({
       node: ident,
       message: `Unknown input '${ident.name}' is probed with ${inCheckCount} ad-hoc 'in' checks; decode once with a boundary schema instead.`,
@@ -259,9 +269,7 @@ function checkUnknownFunction(node, context, probeThreshold) {
   const sourceCode = context.sourceCode;
   for (const parameter of node.params) {
     for (const ident of patternIdentifiers(parameter)) {
-      if (isUnknownTypedIdentifier(ident, parameter, sourceCode)) {
-        checkUnknownParameterBinding(ident, context, probeThreshold);
-      }
+      checkUnknownParameterBinding(ident, parameter, context, probeThreshold);
     }
   }
   const returnAnn = node.returnType?.typeAnnotation;

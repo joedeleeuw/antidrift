@@ -7,9 +7,8 @@ import {
   normalizedPath,
   programIndex,
   rootSymbols,
-  workspaceSourceFiles,
 } from "./program-references.js";
-import { getTypeScript } from "./type-services.js";
+import { getTypeScript, programSourceFiles } from "./type-services.js";
 
 const OUTPUT_EXTENSION_RE = /(?:\.d)?\.[cm]?[jt]sx?$/u;
 const PROGRAM_EXTENSIONS = [
@@ -166,8 +165,8 @@ function escapedNamespaceModule(namespaceImport, sourceFile, services) {
     (reference) =>
       reference !== namespaceImport.name &&
       reference.getSourceFile() === sourceFile &&
-      checker.getSymbolAtLocation(reference) === namespaceSymbol &&
-      !isMemberAccessOf(reference)
+      !isMemberAccessOf(reference) &&
+      checker.getSymbolAtLocation(reference) === namespaceSymbol
   );
   return escapes ? rootSymbols(namespaceSymbol, checker)[0] : null;
 }
@@ -224,50 +223,38 @@ function isImmediateMemberAccess(loadCall) {
   );
 }
 
-function moduleLoadSpecifier(tsNode) {
-  if (tsNode.moduleReference?.expression) {
-    return { specifier: tsNode.moduleReference.expression };
-  }
-  if (!Array.isArray(tsNode.arguments)) return null;
-  const ts = getTypeScript();
-  const isImportOrRequire = Boolean(
-    ts &&
-    (ts.isImportCall(tsNode) ||
-      (ts.isIdentifier(tsNode.expression) &&
-        tsNode.expression.text === "require"))
-  );
-  return isImportOrRequire && !isImmediateMemberAccess(tsNode)
-    ? { specifier: tsNode.arguments[0] }
-    : null;
-}
-
-function escapedModules(tsNode, sourceFile, exposure, services) {
+function escapedModule(tsNode, exposure, services) {
   const bindings = tsNode.importClause?.namedBindings;
-  const loads = [];
   if (bindings?.name && !bindings.elements) {
-    const moduleSymbol = escapedNamespaceModule(bindings, sourceFile, services);
-    if (moduleSymbol) loads.push({ moduleSymbol, unresolved: false });
+    return {
+      moduleSymbol: escapedNamespaceModule(
+        bindings,
+        tsNode.getSourceFile(),
+        services
+      ),
+    };
   }
   if (tsNode.exportClause?.name && !tsNode.exportClause.elements) {
-    loads.push(
-      loadedModule(tsNode.moduleSpecifier, exposure, services.checker)
+    return loadedModule(tsNode.moduleSpecifier, exposure, services.checker);
+  }
+  if (tsNode.moduleReference?.expression) {
+    return loadedModule(
+      tsNode.moduleReference.expression,
+      exposure,
+      services.checker
     );
   }
-  const load = moduleLoadSpecifier(tsNode);
-  if (load) {
-    loads.push(loadedModule(load.specifier, exposure, services.checker));
+  if (!Array.isArray(tsNode.arguments) || isImmediateMemberAccess(tsNode)) {
+    return null;
   }
-  tsNode.forEachChild((child) => {
-    loads.push(...escapedModules(child, sourceFile, exposure, services));
-  });
-  return loads;
+  return loadedModule(tsNode.arguments[0], exposure, services.checker);
 }
 
-function buildExposure(services) {
+function buildExposure(services, index) {
   const { checker, program } = services;
-  const programFiles = program
-    .getSourceFiles()
-    .filter((sourceFile) => !sourceFile.fileName.includes("/node_modules/"));
+  const programFiles = programSourceFiles(program).filter(
+    (sourceFile) => !sourceFile.fileName.includes("/node_modules/")
+  );
   const exposure = {
     compilerOptions: program.getCompilerOptions(),
     programFiles,
@@ -278,28 +265,30 @@ function buildExposure(services) {
     packageDirs: new Map(),
     protectedSymbols: new Set(),
   };
-  const loads = [];
-  for (const sourceFile of workspaceSourceFiles(program)) {
+  const modules = new Set();
+  const entries = new Set();
+  for (const sourceFile of index.files) {
     const packageDir = nearestPackageDir(
       dirname(normalizedPath(sourceFile.fileName)),
       exposure
     );
     const entryFiles =
       packageDir === null ? [] : packageStatus(packageDir, exposure).entryFiles;
-    for (const entryFile of entryFiles) {
-      loads.push({ moduleSymbol: checker.getSymbolAtLocation(entryFile) });
-    }
-    loads.push(...escapedModules(sourceFile, sourceFile, exposure, services));
+    for (const entryFile of entryFiles) entries.add(entryFile);
   }
-  for (const { moduleSymbol } of loads) {
-    protectModule(moduleSymbol, exposure, checker);
+  for (const candidate of index.moduleCandidates) {
+    const load = escapedModule(candidate, exposure, services);
+    if (load?.unresolved) return { programOpen: true };
+    if (load?.moduleSymbol) modules.add(load.moduleSymbol);
   }
-  return { ...exposure, programOpen: loads.some((load) => load.unresolved) };
+  for (const entry of entries) modules.add(checker.getSymbolAtLocation(entry));
+  for (const symbol of modules) protectModule(symbol, exposure, checker);
+  return { ...exposure, programOpen: false };
 }
 
 export function isExposedOutsideProgram(nameNode, exported, services) {
   const index = programIndex(services);
-  index.exposure ??= buildExposure(services);
+  index.exposure ??= buildExposure(services, index);
   const { exposure } = index;
   if (exposure.programOpen) return true;
   const root = declarationRoot(nameNode, services.checker);

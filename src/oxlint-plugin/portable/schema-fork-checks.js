@@ -141,20 +141,7 @@ export function checkSubsetOrWidenedOwner(context, declaration, fieldNames) {
   const filename = ruleFilename(context);
   const candidatePriority = classifyFileOriginPriority(filename);
   const bucket = rarestFieldBucket(fieldNames, index.ownersByFieldName);
-  const owner = bucket.find((candidate) => {
-    if (
-      candidate.fileName === filename ||
-      candidate.fields.length <= fieldNames.length ||
-      !fieldNames.every((field) => candidate.fieldSet.has(field)) ||
-      !hasExactSamePropertyTypes(
-        declaration,
-        candidate,
-        fieldNames,
-        context.sourceCode
-      )
-    ) {
-      return false;
-    }
+  function eligibleOwner(candidate) {
     if (candidate.origin === "node_modules") {
       return (
         declaration.type !== "VariableDeclarator" &&
@@ -172,7 +159,20 @@ export function checkSubsetOrWidenedOwner(context, declaration, fieldNames) {
       candidate.priority < candidatePriority &&
       sharesDomainStem(declaration.id.name, candidate.name)
     );
-  });
+  }
+  const owner = bucket.find(
+    (candidate) =>
+      candidate.fileName !== filename &&
+      candidate.fields.length > fieldNames.length &&
+      fieldNames.every((field) => candidate.fieldSet.has(field)) &&
+      eligibleOwner(candidate) &&
+      hasExactSamePropertyTypes(
+        declaration,
+        candidate,
+        fieldNames,
+        context.sourceCode
+      )
+  );
   if (!owner) return false;
   const subjectKind =
     declaration.type === "VariableDeclarator" ? "Schema" : "Type";

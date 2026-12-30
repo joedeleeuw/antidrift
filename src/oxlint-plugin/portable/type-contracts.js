@@ -420,11 +420,13 @@ export const noContractAppeasementProjectionRule = {
         checkResultProductType(node, context);
       },
       CallExpression(node) {
-        const builder = resolveSchemaBuilderCall(node, context.sourceCode);
-        if (
-          isObjectSchemaMethod(builder?.method) &&
-          builder.args[0]?.type === "ObjectExpression"
-        ) {
+        if (node.arguments[0]?.type !== "ObjectExpression") return;
+        const builder = resolveSchemaBuilderCall(
+          node,
+          context.sourceCode,
+          isObjectSchemaMethod
+        );
+        if (builder) {
           checkNullableFailureBag(builder.args[0].properties, node, context);
         }
       },

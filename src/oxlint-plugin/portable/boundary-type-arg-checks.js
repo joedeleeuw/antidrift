@@ -249,11 +249,12 @@ export function checkImplicitStripObjectSchema(
   requireExplicitPolicy
 ) {
   const sourceCode = context.sourceCode;
-  const builder = resolveSchemaBuilderCall(node, sourceCode);
-  if (
-    builder?.method !== "object" ||
-    !hasZodSchemaProvenance(node, sourceCode)
-  ) {
+  const builder = resolveSchemaBuilderCall(
+    node,
+    sourceCode,
+    (method) => method === "object"
+  );
+  if (!builder || !hasZodSchemaProvenance(node, sourceCode)) {
     return;
   }
   if (hasExplicitObjectKeyPolicy(node)) return;

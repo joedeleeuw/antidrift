@@ -1,22 +1,21 @@
-import { getTypeScript } from "./type-services.js";
+import { getTypeScript, programSourceFiles } from "./type-services.js";
 
 const IGNORED_SOURCE_FILE_RE =
   /(?:^|\/)(?:node_modules|dist|build|coverage|_generated)\/|\.d\.[cm]?ts$/u;
 
 const referenceIndexByProgram = new WeakMap();
+const rootsByChecker = new WeakMap();
 
 export function normalizedPath(fileName) {
   return fileName.replaceAll("\\", "/");
 }
 
-export function workspaceSourceFiles(program) {
-  return program
-    .getSourceFiles()
-    .filter(
-      (sourceFile) =>
-        !sourceFile.isDeclarationFile &&
-        !IGNORED_SOURCE_FILE_RE.test(normalizedPath(sourceFile.fileName))
-    );
+function workspaceSourceFiles(program) {
+  return programSourceFiles(program).filter(
+    (sourceFile) =>
+      !sourceFile.isDeclarationFile &&
+      !IGNORED_SOURCE_FILE_RE.test(normalizedPath(sourceFile.fileName))
+  );
 }
 
 export function isStaticElementName(tsNode) {
@@ -34,26 +33,55 @@ function addToBucket(map, key, entry) {
   else map.set(key, [entry]);
 }
 
-function isDynamicElementKey(tsNode) {
-  return (
-    tsNode.parent?.argumentExpression === tsNode &&
-    tsNode.parent.expression !== undefined &&
-    !isStaticElementName(tsNode)
-  );
-}
-
-function collectNames(tsNode, index) {
-  if (typeof tsNode.escapedText === "string" || isStaticElementName(tsNode)) {
-    addToBucket(index.namesByText, tsNode.text, tsNode);
+function collectNames(sourceFile, index) {
+  const ts = getTypeScript();
+  function visit(node) {
+    if (ts.isIdentifier(node) || ts.isPrivateIdentifier(node)) {
+      if (typeof node.escapedText === "string") {
+        addToBucket(index.namesByText, node.text, node);
+      }
+    } else if (ts.isElementAccessExpression(node)) {
+      const key = node.argumentExpression;
+      if (isStaticElementName(key)) {
+        addToBucket(index.namesByText, key.text, key);
+      } else {
+        index.dynamicKeys.push(key);
+      }
+    } else if (
+      ts.isJsxOpeningElement(node) ||
+      ts.isJsxSelfClosingElement(node)
+    ) {
+      index.hasJsx = true;
+    } else if (
+      ts.isImportDeclaration(node) ||
+      ts.isExportDeclaration(node) ||
+      ts.isImportEqualsDeclaration(node)
+    ) {
+      index.moduleCandidates.push(node);
+    } else if (
+      (ts.isCallExpression(node) || ts.isNewExpression(node)) &&
+      Array.isArray(node.arguments) &&
+      (ts.isImportCall(node) ||
+        (ts.isIdentifier(node.expression) &&
+          node.expression.text === "require"))
+    ) {
+      index.moduleCandidates.push(node);
+    }
+    node.forEachChild(visit);
   }
-  if (isDynamicElementKey(tsNode)) index.dynamicKeys.push(tsNode);
-  tsNode.forEachChild((child) => {
-    collectNames(child, index);
-  });
+  visit(sourceFile);
 }
 
 export function rootSymbols(symbol, checker) {
   if (!symbol) return [];
+  const roots = rootsByChecker.getOrInsertComputed(
+    checker,
+    () => new WeakMap()
+  );
+  return roots.getOrInsertComputed(symbol, () => resolveRoots(symbol, checker));
+}
+
+function resolveRoots(symbol, checker) {
   const ts = getTypeScript();
   const isAlias = Boolean(ts && (symbol.flags & ts.SymbolFlags.Alias) !== 0);
   const target = !isAlias ? symbol : checker.getAliasedSymbol(symbol);
@@ -88,8 +116,10 @@ function bindingPropertySymbol(tsNode, checker) {
 }
 
 function referenceSymbol(tsNode, checker) {
-  const shorthand = checker.getShorthandAssignmentValueSymbol(tsNode.parent);
-  if (shorthand) return shorthand;
+  if (getTypeScript().isShorthandPropertyAssignment(tsNode.parent)) {
+    const shorthand = checker.getShorthandAssignmentValueSymbol(tsNode.parent);
+    if (shorthand) return shorthand;
+  }
   const bindingProperty = bindingPropertySymbol(tsNode, checker);
   if (bindingProperty) return bindingProperty;
   return checker.getSymbolAtLocation(tsNode);
@@ -123,6 +153,9 @@ export function programIndex(services) {
   let index = referenceIndexByProgram.get(program);
   if (!index) {
     index = {
+      files: workspaceSourceFiles(program),
+      moduleCandidates: [],
+      hasJsx: false,
       namesByText: new Map(),
       resolvedTexts: new Set(),
       referencesByRoot: new Map(),
@@ -132,7 +165,7 @@ export function programIndex(services) {
       dynamicKeyNames: null,
       exposure: null,
     };
-    for (const sourceFile of workspaceSourceFiles(program)) {
+    for (const sourceFile of index.files) {
       collectNames(sourceFile, index);
     }
     referenceIndexByProgram.set(program, index);

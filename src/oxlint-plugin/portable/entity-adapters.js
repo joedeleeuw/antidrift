@@ -244,8 +244,6 @@ export function checkPaddedEntity(node, context, resultTags) {
   if (isTestFile(ruleFilename(context))) return;
   const copied = copiedEntitySource(node, context.sourceCode);
   if (!copied) return;
-  const target = adapterTarget(node, copied, context.sourceCode);
-  if (!target) return;
   const fillers = new Set(
     node.properties
       .filter((property) => {
@@ -253,15 +251,20 @@ export function checkPaddedEntity(node, context, resultTags) {
         return (
           key &&
           !resultTags.has(key) &&
-          (target.asserted || target.required.has(key)) &&
           emptyConstant(property.value, context.sourceCode)
         );
       })
       .map(staticPropertyKey)
   );
   if (fillers.size < 3) return;
+  const target = adapterTarget(node, copied, context.sourceCode);
+  if (!target) return;
+  const count = target.asserted
+    ? fillers.size
+    : fillers.intersection(target.required).size;
+  if (count < 3) return;
   context.report({
     node,
-    message: `Object literal adapts '${sourcePathName(copied.origin)}' by copying its identity and padding ${fillers.size} required fields with empty/placeholder constants; project a narrower view contract or union instead of fabricating missing entity state.`,
+    message: `Object literal adapts '${sourcePathName(copied.origin)}' by copying its identity and padding ${count} required fields with empty/placeholder constants; project a narrower view contract or union instead of fabricating missing entity state.`,
   });
 }

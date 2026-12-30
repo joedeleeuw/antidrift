@@ -88,6 +88,12 @@ function hasSchemaProvenance(expression, sourceCode, library) {
     const node = unwrapAwaitedExpression(candidate);
     if (!node || seen.has(node)) return false;
     seen.add(node);
+    if (
+      node.type === "Identifier" &&
+      importedSchemaLibrary(node, sourceCode, library)
+    ) {
+      return true;
+    }
     const declarations = resolvedDeclarationFiles(node, sourceCode);
     if (
       declarations.some((fileName) =>
@@ -99,7 +105,6 @@ function hasSchemaProvenance(expression, sourceCode, library) {
       return true;
     }
     if (node.type === "Identifier") {
-      if (importedSchemaLibrary(node, sourceCode, library)) return true;
       const initializer = constInitializer(sourceCode, node);
       return initializer ? visit(initializer, depth + 1) : false;
     }
@@ -129,20 +134,18 @@ export function schemaReceiverVerdict(expression, sourceCode) {
   return hasTypeChecker(sourceCode) ? "disproven" : "unknown";
 }
 
-export function resolveSchemaBuilderCall(node, sourceCode) {
-  if (
-    node?.type !== "CallExpression" ||
-    !hasRuntimeSchemaProvenance(node, sourceCode)
-  ) {
-    return null;
-  }
+export function resolveSchemaBuilderCall(node, sourceCode, acceptsMethod) {
+  if (node?.type !== "CallExpression") return null;
   const callee = node.callee;
   let method = null;
   if (callee.type === "MemberExpression" && !callee.computed) {
     method = callee.property.name;
   }
   if (callee.type === "Identifier") method = callee.name;
-  return method ? { method, args: node.arguments } : null;
+  if (!method || (acceptsMethod && !acceptsMethod(method))) return null;
+  return hasRuntimeSchemaProvenance(node, sourceCode)
+    ? { method, args: node.arguments }
+    : null;
 }
 
 export function resolveSchemaMemberChain(node, sourceCode) {
@@ -181,7 +184,7 @@ export function isObjectSchemaMethod(method) {
   );
 }
 
-function isUnionSchemaMethod(method) {
+export function isUnionSchemaMethod(method) {
   return (
     method === "union" ||
     method === "Union" ||
@@ -209,9 +212,10 @@ const openEndedSchemaMethods = new Set([
 export function isSchemaUnionCall(expression, sourceCode) {
   const builder = resolveSchemaBuilderCall(
     unwrapAwaitedExpression(expression),
-    sourceCode
+    sourceCode,
+    isUnionSchemaMethod
   );
-  if (!isUnionSchemaMethod(builder?.method)) return null;
+  if (!builder) return null;
   const tagged =
     builder.method === "discriminatedUnion" || builder.method === "variant";
   if (tagged && builder.args[1]?.type === "ArrayExpression") {
@@ -251,7 +255,12 @@ function resolveShapeObjectExpression(argNode, sourceCode) {
 
 export function isSchemaObjectOrExtendCall(expression, sourceCode) {
   const node = unwrapAwaitedExpression(expression);
-  const builder = resolveSchemaBuilderCall(node, sourceCode);
+  const builder = resolveSchemaBuilderCall(
+    node,
+    sourceCode,
+    (method) =>
+      isObjectSchemaMethod(method) || method === "extend" || method === "merge"
+  );
   if (!builder) return null;
   const shapeNode = resolveShapeObjectExpression(builder.args[0], sourceCode);
   if (isObjectSchemaMethod(builder.method) && shapeNode) {
@@ -364,9 +373,10 @@ export function unionDiscriminantPairs(
 ) {
   const builder = resolveSchemaBuilderCall(
     unwrapAwaitedExpression(expression),
-    sourceCode
+    sourceCode,
+    isUnionSchemaMethod
   );
-  if (!isUnionSchemaMethod(builder?.method)) return [];
+  if (!builder) return [];
   const tagged = builder.method === "discriminatedUnion";
   let variants = [];
   if (tagged && builder.args[1]?.type === "ArrayExpression") {
